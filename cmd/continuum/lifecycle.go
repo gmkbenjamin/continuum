@@ -184,7 +184,7 @@ func doInstall(o installOptions) error {
 		fmt.Printf("%-10s %s %s\n", t.Harness+":", verb, tildePath(t.Path))
 	}
 
-	if o.Shell && runtime.GOOS != "windows" {
+	if o.Shell {
 		for _, line := range installShell(bin, o.Dry) {
 			fmt.Println(line)
 		}
