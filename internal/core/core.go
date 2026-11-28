@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-var Version = "0.17.2"
+var Version = "0.18.0"
 
 // Location says where an agent is running so input can be delivered to it
 // without focusing any window.

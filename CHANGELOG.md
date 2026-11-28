@@ -4,6 +4,14 @@ All notable changes to Continuum. Versions follow [Semantic Versioning](https://
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-11-28
+
+### Changed
+
+- Published the draft-handling options and Antigravity resume fixes from
+  0.17.2 as a minor release. Builds are available for macOS, Linux, and Windows
+  on both amd64 and arm64.
+
 ## [0.17.2] - 2026-11-28
 
 ### Added
