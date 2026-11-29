@@ -47,6 +47,20 @@ type codexLimits struct {
 	RateLimitReachedType *string      `json:"rate_limit_reached_type"`
 }
 
+func (l *codexLimits) hasQuota() bool {
+	return l.Primary != nil || l.Secondary != nil || l.RateLimitReachedType != nil && *l.RateLimitReachedType != ""
+}
+
+// The limit message may name the reset before a snapshot reaches 100%.
+func (l *codexLimits) matchesReset(reset time.Time) bool {
+	for _, w := range []*codexWindow{l.Primary, l.Secondary} {
+		if w != nil && w.ResetsAt > 0 && time.Unix(w.ResetsAt, 0).Truncate(time.Minute).Equal(reset.Truncate(time.Minute)) {
+			return true
+		}
+	}
+	return false
+}
+
 // CodexState carries per-file context between scans.
 type CodexState struct {
 	SessionID  string       `json:"session_id"`
@@ -279,6 +293,11 @@ func ParseCodex(r *rules.Rules, path string, lines []Line, state *CodexState, lo
 		}
 		switch p.Type {
 		case "token_count":
+			// Codex can log a quota-less premium alias around the metered
+			// bucket. It supplies neither limit identity nor headroom.
+			if p.RateLimits != nil && !p.RateLimits.hasQuota() {
+				continue
+			}
 			if p.RateLimits != nil {
 				state.Limits, state.LimitsAt = p.RateLimits, at
 				if !state.InFlight.IsZero() && p.RateLimits.headroom() {
@@ -330,13 +349,14 @@ func ParseCodex(r *rules.Rules, path string, lines []Line, state *CodexState, lo
 			if ev.Kind == core.KindUsageLimit {
 				// The snapshot describes the limit hit only if it was read in
 				// this turn; an older one may be another model's (a /model
-				// switch). Its id counts only if it shows the limit full.
+				// switch). Its id counts if the limit is full or the error
+				// names the reset of one of its windows.
 				var l *codexLimits
-				if !state.LimitsAt.Before(state.TurnAt) {
+				if state.Limits != nil && state.Limits.hasQuota() && !state.LimitsAt.Before(state.TurnAt) {
 					l = state.Limits
 				}
 				ev.ResetAt = codexReset(l, msg, at, local)
-				if l != nil && !l.headroom() {
+				if l != nil && (!l.headroom() || l.matchesReset(ev.ResetAt)) {
 					ev.LimitID = l.LimitID
 				}
 			}

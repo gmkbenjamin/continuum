@@ -253,7 +253,7 @@ func (d *Daemon) lift(j *core.Job, at time.Time, why string, quiet bool) {
 		d.debugf("%s: the limit is back early: %s; resumes %s instead of %s", j.Key, why, when(j.DueAt, d.Now()), when(due, d.Now()))
 		return
 	}
-	d.logf("⏩ %s · the limit is back early (%s; a banked reset?) · resumes %s instead of %s", d.describe(j), why, when(j.DueAt, d.Now()), when(due, d.Now()))
+	d.logf("⏩ %s · the limit is back early (%s) · resumes %s instead of %s", d.describe(j), why, when(j.DueAt, d.Now()), when(due, d.Now()))
 	d.notify(j, "Limit back early", "Will continue at "+j.DueAt.In(d.Local).Format("Mon 3:04 PM"))
 }
 

@@ -20,7 +20,7 @@ You've hit your session limit · resets 10am
   menu or an approval prompt, and it never retries billing or sign-in errors.
 - **Your agents can control it:** ask one "don't auto-resume this session" or "when you
   resume, re-run the tests first".
-- **Local:** nothing is sent anywhere. macOS, Linux and Windows.
+- **Local:** Continuum keeps session data on your machine. macOS, Linux and Windows.
 
 ## Queued prompts and usage resets
 
@@ -39,6 +39,10 @@ it immediately and starts waiting again if it hits the limit.
 Continuum schedules a resume for a stalled session and skips it if the session has
 already continued. For Claude Code, it gives the running agent five minutes by
 default after a known reset to continue on its own. [Grace period settings](docs/cli.md#grace)
+
+While Codex sessions are waiting for a known reset, Continuum checks quota through
+the signed-in Codex CLI. It can pick up banked and provider-issued resets even
+while Codex is idle. [How early reset detection works](docs/how-it-works.md#how-it-works)
 
 ## Install
 

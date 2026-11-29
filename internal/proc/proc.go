@@ -24,7 +24,7 @@ func run(timeout time.Duration, stdin string, env []string, argv ...string) (str
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd := CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Env = env
 	if stdin != "" {
 		cmd.Stdin = strings.NewReader(stdin)
@@ -32,7 +32,6 @@ func run(timeout time.Duration, stdin string, env []string, argv ...string) (str
 	var out, errb bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &errb
-	hideWindow(cmd)
 	err := cmd.Run()
 	if ctx.Err() == context.DeadlineExceeded {
 		return out.String(), errors.New("timed out: " + strings.Join(argv, " "))
@@ -48,6 +47,13 @@ func run(timeout time.Duration, stdin string, env []string, argv ...string) (str
 		return out.String(), errors.New(err.Error() + ": " + msg)
 	}
 	return out.String(), nil
+}
+
+// CommandContext prepares a cancellable command without opening a console window.
+func CommandContext(ctx context.Context, name string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, name, args...)
+	hideWindow(cmd)
+	return cmd
 }
 
 // StartDetached starts argv in its own process group/session with output to

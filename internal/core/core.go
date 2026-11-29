@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-var Version = "0.18.0"
+var Version = "0.19.0"
 
 // Location says where an agent is running so input can be delivered to it
 // without focusing any window.
@@ -172,10 +172,21 @@ type Job struct {
 	LiftFailed bool `json:"lift_failed,omitempty"`
 	// LimitID: which of the account's limits was hit, when the agent says.
 	LimitID string `json:"limit_id,omitempty"`
+	// CodexQuota matches a blocked window read from the provider to this stall.
+	CodexQuota *CodexQuotaBinding `json:"codex_quota,omitempty"`
 	// Model: the model the session was using when it hit the limit, when
 	// its hooks say (Cursor). An answer from another model doesn't show
 	// this limit lifted.
 	Model string `json:"model,omitempty"`
+}
+
+// CodexQuotaBinding records the account and bucket seen blocked for a job.
+type CodexQuotaBinding struct {
+	AccountHash string    `json:"account_hash"`
+	LimitID     string    `json:"limit_id"`
+	ResetAt     time.Time `json:"reset_at"`
+	Primary     bool      `json:"primary,omitempty"`
+	Secondary   bool      `json:"secondary,omitempty"`
 }
 
 // Paths are Continuum's files under its home directory.

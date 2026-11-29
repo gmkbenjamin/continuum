@@ -69,10 +69,17 @@ streams) get a short backoff.
 you spend a banked limit reset (Claude: claude.ai Settings > Usage, the Desktop app or
 `/limit-reset`; Codex: the usage summary in ChatGPT or the Codex app). Continuum then
 moves the account's waiting resumes up to now, instead of leaving them until the
-original reset (days away for a weekly limit). It sees the reset in either of two ways:
+original reset (days away for a weekly limit). The quota can also return early after
+a reset applied by the provider. Continuum uses these signals:
 
 - The agent reports a reset used: Claude Code's `Reset used · 1 left`, in any session
   of the account (`limit_reset_patterns` in the rules).
+- While local Codex sessions are waiting for a known reset, Continuum checks
+  `account/rateLimits/read` through the signed-in Codex CLI about once a minute.
+  It first matches the blocked account and quota bucket to the wait, then confirms
+  that included usage is available again. The request checks usage without starting
+  a model turn. If the account response is unavailable or the reset has already
+  happened by the first check, the transcript signal below still applies.
 - Another session of the same account (same agent and config folder) gets an answer
   from the model, on the plan, to a request sent after the limit hit:
   - **Claude Code:** its transcript. Answers paid from usage credits

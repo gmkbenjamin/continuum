@@ -85,6 +85,7 @@ type Daemon struct {
 	lastClosedCheck  time.Time
 	lastSnapshot     time.Time
 	dirty            bool
+	codexQuotaPoll   codexQuotaPoll
 }
 
 // New loads state from disk.
@@ -228,6 +229,7 @@ func (d *Daemon) history(action string, j *core.Job, extra map[string]any) {
 
 // Run loops until stop is closed.
 func (d *Daemon) Run(stop <-chan struct{}) {
+	d.codexQuotaPoll.read = readCodexQuota
 	d.logf("continuum %s daemon started (home %s)", core.Version, d.Paths.Home)
 	for {
 		d.Tick()
@@ -238,6 +240,7 @@ func (d *Daemon) Run(stop <-chan struct{}) {
 			}
 		}
 		select {
+		case <-d.codexQuotaPoll.done:
 		case <-stop:
 			d.save()
 			if d.Awake != nil {
@@ -284,6 +287,7 @@ func (d *Daemon) Tick() {
 	}
 	d.applyScope()
 	d.applyTiming()
+	d.checkCodexQuota(d.Now())
 	if d.Compat != nil {
 		if now.Sub(d.lastDesktop) >= time.Minute {
 			d.lastDesktop = now

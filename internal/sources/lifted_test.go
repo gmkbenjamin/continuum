@@ -1,6 +1,7 @@
 package sources
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -107,6 +108,7 @@ func TestCodexAnswerOnThePlan(t *testing.T) {
 			rolloutLine("00:05", "response_item", `{"type":"reasoning"}`),
 			rolloutLine("00:06", "response_item", `{"type":"function_call","name":"shell"}`),
 			rolloutLine("00:07", "response_item", `{"type":"function_call_output"}`),
+			rolloutLine("00:07", "event_msg", `{"type":"token_count","rate_limits":{"limit_id":"premium"}}`),
 			rolloutLine("00:07", "event_msg", `{"type":"token_count","rate_limits":{"limit_id":"codex","primary":{"used_percent":`+used+`,"window_minutes":300,"resets_at":1795000000},"secondary":null,"rate_limit_reached_type":null}}`),
 		}
 	}
@@ -143,6 +145,21 @@ func TestCodexLimitNamesItsLimit(t *testing.T) {
 	), st, time.UTC)
 	if len(evs) != 1 || evs[0].Kind != core.KindUsageLimit || evs[0].LimitID != "codex" {
 		t.Fatalf("events %+v", evs)
+	}
+}
+
+func TestCodexLimitIgnoresQuotaLessPremiumAlias(t *testing.T) {
+	r := loadRules(t)
+	reset := time.Date(2026, 11, 25, 10, 20, 16, 0, time.UTC)
+	st := &CodexState{SessionID: "0199aaaa-bbbb-7ccc-8ddd-eeeeffff0000"}
+	events := ParseCodex(r, "/c/sessions/rollout.jsonl", rawLines(
+		rolloutLine("00:00", "event_msg", `{"type":"task_started"}`),
+		rolloutLine("00:05", "event_msg", fmt.Sprintf(`{"type":"token_count","rate_limits":{"limit_id":"codex","secondary":{"used_percent":99,"resets_at":%d}}}`, reset.Unix())),
+		rolloutLine("00:06", "event_msg", `{"type":"token_count","rate_limits":{"limit_id":"premium","primary":null,"secondary":null}}`),
+		rolloutLine("00:07", "event_msg", `{"type":"task_complete","error":{"message":"You've hit your usage limit. Try again at Nov 25th, 2026 10:20 AM.","codex_error_info":"usage_limit_exceeded"}}`),
+	), st, time.UTC)
+	if len(events) != 1 || events[0].Kind != core.KindUsageLimit || events[0].LimitID != "codex" || !events[0].ResetAt.Equal(reset.Truncate(time.Minute)) {
+		t.Fatalf("events %+v", events)
 	}
 }
 

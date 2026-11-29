@@ -4,6 +4,21 @@ All notable changes to Continuum. Versions follow [Semantic Versioning](https://
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-11-29
+
+### Added
+
+- Continuum checks Codex account quota while sessions are waiting for a known
+  reset. It can resume eligible sessions after a banked reset or an early reset
+  applied by OpenAI, even while Codex is idle. This works on macOS, Linux, and
+  Windows with a Codex CLI that supplies account quota data.
+
+### Fixed
+
+- Codex rollout parsing preserves the metered quota when Codex emits an empty
+  `premium` entry, so an answer on the restored plan can wake sessions waiting
+  on that quota.
+
 ## [0.18.0] - 2026-11-28
 
 ### Changed
