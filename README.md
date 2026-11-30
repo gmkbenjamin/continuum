@@ -75,6 +75,7 @@ continuum list              # scheduled and recent resumes
 continuum resume-now <id>   # don't wait for the reset (`all`: every waiting session)
 continuum cancel <id>       # leave a session stalled
 continuum closed off        # track and resume open sessions only (`on` restores default)
+continuum dismiss closed    # remove closed sessions already shown in status
 continuum doctor            # check everything
 ```
 

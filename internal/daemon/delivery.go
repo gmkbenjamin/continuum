@@ -92,7 +92,7 @@ func (d *Daemon) runJob(j *core.Job) {
 	}
 	var st *live.State
 	if d.LiveFn != nil {
-		st = d.LiveFn(j)
+		st = d.adjustLive(j, d.LiveFn(j))
 	}
 	if st != nil && d.Log.Enabled(logx.Debug) {
 		pid, status, waiting := 0, "", ""
@@ -212,11 +212,28 @@ func (d *Daemon) runJob(j *core.Job) {
 		d.notify(j, "Resume needs attention", err.Error())
 		return
 	}
+	if err != nil && errors.Is(err, deliver.ErrStillOpen) && directoryGuess(st) && !d.sameSessionProcess(j, st) {
+		// A process in the same folder that does not name this session, and is
+		// not this session's own process. Don't type into it, and don't park a
+		// "needs you" row that status already shows as closed. Keep checking
+		// until that process exits or turns out to be another conversation.
+		if j.WaitingOpen && now.Sub(j.WaitingSince) > 24*time.Hour {
+			d.skip(j, "only another process in its folder stayed open for 24 hours; leaving this session")
+			return
+		}
+		if markJobWaitingOpen(j, err.Error(), now) {
+			d.history("waiting_open", j, map[string]any{"error": err.Error()})
+		}
+		j.DueAt = now.Add(2 * time.Minute)
+		d.logf("%s: %v; checking again at %s", j.Key, err, j.DueAt.Format("15:04"))
+		return
+	}
 	if err != nil && errors.Is(err, deliver.ErrStillOpen) {
 		// Open somewhere Continuum can't type (a desktop app, a terminal
-		// started before the shell hook). Never start a copy: keep checking,
-		// and continue as soon as it is reachable or closed. This doesn't
-		// use up attempts; it is bounded by time instead.
+		// started before the shell hook, or this session's own process).
+		// Never start a copy: keep checking, and continue as soon as it is
+		// reachable or closed. This doesn't use up attempts; it is bounded
+		// by time instead.
 		if markJobWaitingOpen(j, err.Error(), now) {
 			d.history("waiting_open", j, map[string]any{"error": err.Error()})
 			msg := h.DisplayName + " is open in a window Continuum can't type into, so it won't start a copy. Continue it there yourself, or leave it: Continuum continues it automatically once it's closed."

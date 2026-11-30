@@ -2,7 +2,25 @@
 
 All notable changes to Continuum. Versions follow [Semantic Versioning](https://semver.org).
 
-## [Unreleased]
+## [0.20.0] - 2026-11-30
+
+### Added
+
+- **`continuum dismiss`.** Removes closed sessions from `continuum status`.
+  `continuum dismiss closed` drops every closed row; `continuum dismiss ID`
+  drops one. Waiting resumes for those sessions, including one parked as
+  "needs you", are not retried. Open sessions stay. `continuum closed off`
+  remains the setting that tracks only open sessions from then on.
+
+### Fixed
+
+- A Codex process in the same folder as a closed session was treated as that
+  session still being open. Continuum refused to resume it, and after 24 hours
+  parked a "needs you" row that stayed in `continuum status` after the session
+  was gone. A process already known to be a different conversation no longer
+  blocks the resume. A same-folder guess that never names this session is not
+  frozen as "needs you", and an existing row of that kind is dropped once the
+  session is closed.
 
 ## [0.19.0] - 2026-11-29
 

@@ -108,6 +108,8 @@ func main() {
 		err = cmdList(args)
 	case "cancel":
 		err = cmdControl("cancel", args)
+	case "dismiss":
+		err = cmdDismiss(args)
 	case "resume-now", "now":
 		err = cmdControl("resume-now", args)
 	case "recover":
@@ -656,6 +658,7 @@ func cmdStatus(args []string) error {
 		}
 	}
 	fmt.Println("\n`continuum status --all` also lists closed sessions; `continuum list` shows resume history.")
+	fmt.Println("`continuum dismiss closed` removes closed sessions from this list; `continuum closed off` tracks only open sessions.")
 	return nil
 }
 

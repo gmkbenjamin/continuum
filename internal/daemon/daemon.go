@@ -480,6 +480,12 @@ func (d *Daemon) control(cmd string) {
 		d.recoverCodex(sel)
 		return
 	}
+	// "closed" is not a session id. Applying it inside the match loop would
+	// either match nothing or dismiss every closed row once per match.
+	if action == "dismiss" {
+		d.Dismiss(sel)
+		return
+	}
 	now := d.Now()
 	for _, j := range d.Jobs {
 		if !SelectorMatches(j, sel) {

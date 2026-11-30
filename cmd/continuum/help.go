@@ -195,6 +195,22 @@ and recent resumes for open sessions (--all includes closed sessions). States:
 		Examples: []string{"continuum cancel claude:4f2c1d9e", "continuum cancel this", "continuum cancel all"},
 	},
 	{
+		Name: "dismiss", Group: "Sessions and resumes", Args: "ID|closed",
+		Summary: "Remove closed sessions from the status list",
+		Detail: `Drops closed sessions from ` + "`continuum status`" + `. A closed session that still has a
+resume waiting, including one parked as "needs you", is left alone from then
+on: Continuum will not resume it. Open sessions are kept.
+
+  continuum dismiss 01a224c5    one closed session
+  continuum dismiss closed      every closed session in the status list
+
+To track and resume only open sessions from now on, use ` + "`continuum closed off`" + `.
+That also drops a resume as soon as its session closes. ` + "`continuum closed on`" + `
+restores the default, which keeps closed sessions queued.`,
+		ArgsHelp: [][2]string{{"ID", "a session id, or its first 4+ characters (it must name one closed session)"}, {"closed", "every closed session in `continuum status`"}},
+		Examples: []string{"continuum dismiss 01a224c5", "continuum dismiss closed"},
+	},
+	{
 		Name: "resume-now", Aliases: []string{"now"}, Group: "Sessions and resumes", Args: "ID|all",
 		Summary:  "Resume now instead of waiting for the reset",
 		Detail:   "Useful when you bought extra usage or the limit was lifted early. The usual\nsafety checks (still stalled, no menu open, never a copy) still apply. Naming a\nsession also retries one that finished (resumed, skipped, cancelled, failed);\n`all` covers pending resumes only. A billing or sign-in stop is never resumed.",
@@ -274,6 +290,7 @@ for you to reopen them).
 Turn this off to track only open sessions: pending resumes are dropped as soon
 as their session closes, closed sessions are not scheduled from transcripts,
 and ` + "`continuum status`" + `, ` + "`list`" + ` and ` + "`sessions`" + ` omit closed sessions unless ` + "`--all`" + ` is given.
+Sessions already listed can be removed with ` + "`continuum dismiss closed`" + ` without changing this setting.
 Sets ` + "`track_closed_sessions`" + ` in ~/.continuum/config.json and applies within seconds.`,
 		ArgsHelp: [][2]string{{"on", "track and resume closed sessions (the default)"}, {"off", "only track open sessions; drop resumes once a session closes"}, {"default", "back to the built-in default (on)"}},
 		Examples: []string{"continuum closed", "continuum closed off", "continuum closed on"},

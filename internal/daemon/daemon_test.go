@@ -17,6 +17,7 @@ import (
 	"github.com/continuum-dev/continuum/internal/mux"
 	"github.com/continuum-dev/continuum/internal/proc"
 	"github.com/continuum-dev/continuum/internal/scope"
+	"github.com/continuum-dev/continuum/internal/store"
 )
 
 type harnessT struct {
@@ -223,6 +224,166 @@ func TestStillOpenGivesUpAfterADay(t *testing.T) {
 	h.advance(5 * time.Second)
 	if j := h.d.Jobs["claude:s1"]; j.State != core.StateNeedsUser {
 		t.Fatalf("state %s", j.State)
+	}
+}
+
+func TestDirectoryGuessOfAnotherSessionResumes(t *testing.T) {
+	h := setup(t)
+	h.d.Handle(limitEvent(h, "s1", 30*time.Minute))
+	h.d.Sessions["claude:other"] = &store.Session{
+		Harness: "claude", SessionID: "other", PID: os.Getpid(), Cwd: "/work/app", LastSeen: h.now,
+	}
+	h.live = &live.State{Checked: true, Open: true, Source: "processes",
+		Session: &live.Session{SessionID: "s1", PID: os.Getpid(), Cwd: "/work/app"}}
+	h.advance(32 * time.Minute)
+	j := h.d.Jobs["claude:s1"]
+	if len(h.delivered) != 1 || j.State != core.StateDelivered {
+		t.Fatalf("delivered %d state %s result %q", len(h.delivered), j.State, j.Result)
+	}
+}
+
+func TestDirectoryGuessDoesNotParkNeedsUser(t *testing.T) {
+	h := setup(t)
+	h.d.Handle(limitEvent(h, "s1", 30*time.Minute))
+	h.live = &live.State{Checked: true, Open: true, Source: "processes",
+		Session: &live.Session{SessionID: "s1", PID: 4242, Cwd: "/work/app"}}
+	h.fail = fmt.Errorf("%w; %w", deliver.ErrNoRoute, deliver.ErrStillOpen)
+	h.advance(32 * time.Minute)
+	j := h.d.Jobs["claude:s1"]
+	if j.State != core.StatePending || !j.WaitingOpen {
+		t.Fatalf("want a retry, got %s waiting %v result %q", j.State, j.WaitingOpen, j.Result)
+	}
+	h.now = h.now.Add(25 * time.Hour)
+	h.advance(5 * time.Second)
+	if j.State != core.StateSkipped {
+		t.Fatalf("directory guess parked as %s: %s", j.State, j.Result)
+	}
+	if strings.Contains(j.Result, "needs you") || strings.HasPrefix(j.Result, "still open somewhere") {
+		t.Fatalf("result %q", j.Result)
+	}
+}
+
+func TestStaleStillOpenNeedsUserDropsWhenClosed(t *testing.T) {
+	h := setup(t)
+	h.live = &live.State{Checked: true, Open: false, Source: "processes"}
+	h.d.Jobs["claude:s1"] = &core.Job{
+		Key: "claude:s1", Harness: "claude", SessionID: "s1", Cwd: "/work/app",
+		State: core.StateNeedsUser, UpdatedAt: h.now,
+		Result: "still open somewhere Continuum can't type after 24 hours: the session is still open in process 13496",
+	}
+	h.d.prune()
+	if j := h.d.Jobs["claude:s1"]; j.State != core.StateSkipped {
+		t.Fatalf("stale needs-you row stayed %s: %s", j.State, j.Result)
+	}
+}
+
+func TestDesktopStillOpenStaysNeedsUser(t *testing.T) {
+	h := setup(t)
+	h.live = &live.State{Checked: true, Open: true, DesktopApp: "Codex Desktop",
+		Session: &live.Session{SessionID: "s1"}}
+	h.d.Jobs["claude:s1"] = &core.Job{
+		Key: "claude:s1", Harness: "claude", SessionID: "s1", Cwd: "/work/app",
+		State: core.StateNeedsUser, UpdatedAt: h.now,
+		Result: "still open somewhere Continuum can't type after 24 hours: open in Codex Desktop",
+	}
+	h.d.prune()
+	if j := h.d.Jobs["claude:s1"]; j.State != core.StateNeedsUser {
+		t.Fatalf("desktop hold was dropped: %s %s", j.State, j.Result)
+	}
+}
+
+func TestDismissClosedLeavesOpenSessions(t *testing.T) {
+	h := setup(t)
+	h.d.Handle(limitEvent(h, "open-1", 2*time.Hour))
+	h.d.Handle(limitEvent(h, "gone-1", 2*time.Hour))
+	h.d.LiveFn = func(j *core.Job) *live.State {
+		if j.SessionID == "open-1" {
+			return &live.State{Checked: true, Open: true, Authoritative: true, Session: &live.Session{SessionID: "open-1", PID: os.Getpid()}}
+		}
+		return &live.State{Checked: true, Open: false, Source: "processes"}
+	}
+	if n := h.d.Dismiss("closed"); n != 1 {
+		t.Fatalf("dismissed %d, want 1", n)
+	}
+	if j := h.d.Jobs["claude:open-1"]; j.State != core.StatePending {
+		t.Fatalf("open session %s", j.State)
+	}
+	if j := h.d.Jobs["claude:gone-1"]; j.State != core.StateSkipped {
+		t.Fatalf("closed session %s %s", j.State, j.Result)
+	}
+	if n := h.d.Dismiss("open-1"); n != 0 || h.d.Jobs["claude:open-1"].State != core.StatePending {
+		t.Fatalf("dismiss removed an open session: %+v", h.d.Jobs["claude:open-1"])
+	}
+}
+
+func TestDismissClosedControlReachesUUIDSessions(t *testing.T) {
+	h := setup(t)
+	const openID = "11111111-2222-3333-4444-555555555555"
+	const goneID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+	h.d.Handle(limitEvent(h, openID, 2*time.Hour))
+	h.d.Handle(limitEvent(h, goneID, 2*time.Hour))
+	h.d.LiveFn = func(j *core.Job) *live.State {
+		if j.SessionID == openID {
+			return &live.State{Checked: true, Open: true, Authoritative: true, Session: &live.Session{SessionID: openID, PID: os.Getpid()}}
+		}
+		return &live.State{Checked: true, Open: false, Source: "processes"}
+	}
+	h.d.Handle(core.Event{Kind: "control", Message: "dismiss closed"})
+	if j := h.d.Jobs["claude:"+openID]; j.State != core.StatePending {
+		t.Fatalf("open session %s", j.State)
+	}
+	if j := h.d.Jobs["claude:"+goneID]; j.State != core.StateSkipped {
+		t.Fatalf("closed session stayed %s %s", j.State, j.Result)
+	}
+}
+
+func TestDirectoryGuessOfOwnPIDStaysOpen(t *testing.T) {
+	h := setup(t)
+	ev := limitEvent(h, "s1", 30*time.Minute)
+	ev.PID = os.Getpid()
+	h.d.Handle(ev)
+	// An older conversation still stores this process. It is also this session.
+	h.d.Sessions["claude:other"] = &store.Session{
+		Harness: "claude", SessionID: "other", PID: os.Getpid(), Cwd: "/work/app", LastSeen: h.now,
+	}
+	h.live = &live.State{Checked: true, Open: true, Source: "processes",
+		Session: &live.Session{SessionID: "s1", PID: os.Getpid(), Cwd: "/work/app"}}
+	h.d.DeliverFn = deliverUnlessStillOpen(h)
+	h.advance(40 * time.Minute)
+	j := h.d.Jobs["claude:s1"]
+	if j.State != core.StatePending || !j.WaitingOpen || len(h.delivered) != 0 {
+		t.Fatalf("own process was resumed: state %s waiting %v delivered %d result %q", j.State, j.WaitingOpen, len(h.delivered), j.Result)
+	}
+}
+
+func TestStalePIDDoesNotProveAnotherConversation(t *testing.T) {
+	h := setup(t)
+	h.d.Handle(limitEvent(h, "s1", 30*time.Minute))
+	h.d.Sessions["claude:ended"] = &store.Session{
+		Harness: "claude", SessionID: "ended", PID: os.Getpid(), Ended: true, Cwd: "/work/app", LastSeen: h.now,
+	}
+	h.d.Jobs["claude:done"] = &core.Job{
+		Key: "claude:done", Harness: "claude", SessionID: "done", PID: os.Getpid(),
+		State: core.StateDelivered, Cwd: "/work/app",
+	}
+	h.live = &live.State{Checked: true, Open: true, Source: "processes",
+		Session: &live.Session{SessionID: "s1", PID: os.Getpid(), Cwd: "/work/app"}}
+	h.d.DeliverFn = deliverUnlessStillOpen(h)
+	h.advance(32 * time.Minute)
+	j := h.d.Jobs["claude:s1"]
+	if len(h.delivered) != 0 || j.State != core.StatePending || !j.WaitingOpen {
+		t.Fatalf("stale pid unblocked the resume: state %s waiting %v delivered %d result %q", j.State, j.WaitingOpen, len(h.delivered), j.Result)
+	}
+}
+
+func deliverUnlessStillOpen(h *harnessT) func(deliver.Options, *core.Job) (deliver.Result, error) {
+	return func(o deliver.Options, j *core.Job) (deliver.Result, error) {
+		if o.Live != nil && o.Live.Open {
+			return deliver.Result{}, fmt.Errorf("%w; %w", deliver.ErrNoRoute, deliver.ErrStillOpen)
+		}
+		cp := *j
+		h.delivered = append(h.delivered, &cp)
+		return deliver.Result{Via: "test"}, nil
 	}
 }
 

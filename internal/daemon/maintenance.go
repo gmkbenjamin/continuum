@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/continuum-dev/continuum/internal/core"
@@ -233,7 +234,171 @@ func (d *Daemon) sessionClosed(j *core.Job, sess *store.Session, st *live.State)
 	return SessionClosed(d.Paths, j, sess, st)
 }
 
+// directoryGuess is an open claim from a process in the same folder that does
+// not name this session. That process can be a different conversation.
+func directoryGuess(st *live.State) bool {
+	return st != nil && st.Open && !st.Authoritative && !st.ProcessMatch &&
+		st.DesktopApp == "" && !st.Background && st.Source == "processes"
+}
+
+func (d *Daemon) recordedPID(j *core.Job) int {
+	if j == nil {
+		return 0
+	}
+	if s := d.Sessions[store.SessionKey(j.Harness, j.SessionID)]; s != nil && s.PID > 0 && !s.Ended {
+		return s.PID
+	}
+	if j.PID > 0 {
+		return j.PID
+	}
+	return 0
+}
+
+// processHoldsOtherSession reports whether pid is still the live process of a
+// different conversation of the same agent. An ended session, and a resume
+// that already finished, keep their old PID. That PID may now be the next
+// conversation in the same process, so it is not proof on its own.
+func (d *Daemon) processHoldsOtherSession(pid int, harness, sessionID string) bool {
+	if pid <= 0 || harness == "" || !proc.Alive(pid) {
+		return false
+	}
+	for _, s := range d.Sessions {
+		if s == nil || s.Ended || s.Harness != harness || s.PID != pid || s.SessionID == "" || s.SessionID == sessionID {
+			continue
+		}
+		return true
+	}
+	for _, inst := range d.Instances {
+		if inst == nil || inst.Harness != harness || inst.PID != pid {
+			continue
+		}
+		if inst.ActiveSessionID != "" && inst.ActiveSessionID != sessionID {
+			return true
+		}
+	}
+	for _, o := range d.Jobs {
+		if o == nil || o.Harness != harness || o.PID != pid || o.SessionID == "" || o.SessionID == sessionID {
+			continue
+		}
+		switch o.State {
+		case core.StatePending, core.StateNeedsUser:
+			return true
+		}
+	}
+	return false
+}
+
+// sameSessionProcess reports whether the live process is this session's own
+// recorded process.
+func (d *Daemon) sameSessionProcess(j *core.Job, st *live.State) bool {
+	if st == nil || st.Session == nil {
+		return false
+	}
+	pid := d.recordedPID(j)
+	return pid > 0 && st.Session.PID == pid && proc.Alive(pid)
+}
+
+// adjustLive drops an open claim that is only another conversation's process
+// in the same folder. The caller's state is left unchanged.
+func (d *Daemon) adjustLive(j *core.Job, st *live.State) *live.State {
+	if j == nil || !directoryGuess(st) || st.Session == nil {
+		return st
+	}
+	// This session's own process can share a PID with an older record.
+	// Clearing the claim would let a native resume start a second copy.
+	if d.sameSessionProcess(j, st) {
+		return st
+	}
+	if !d.processHoldsOtherSession(st.Session.PID, j.Harness, j.SessionID) {
+		return st
+	}
+	cp := *st
+	cp.Open = false
+	cp.Checked = true
+	cp.Session = nil
+	return &cp
+}
+
+// shownOpen reports whether status would list j's session as open.
+// A directory guess is not this session unless it is this session's own process.
+func (d *Daemon) shownOpen(j *core.Job, st *live.State) bool {
+	st = d.adjustLive(j, st)
+	if j != nil && j.Location != nil && j.Location.Kind == "wrapper" && deliver.WrapperAlive(d.Paths, j.Location.Target) {
+		return true
+	}
+	if st != nil && (st.Authoritative || st.ProcessMatch || st.DesktopApp != "" || st.Background) {
+		return st.Open
+	}
+	if directoryGuess(st) {
+		pid := d.recordedPID(j)
+		return pid > 0 && st.Session != nil && st.Session.PID == pid && proc.Alive(pid)
+	}
+	if st != nil && st.Checked {
+		return st.Open
+	}
+	if j != nil {
+		if s := d.Sessions[store.SessionKey(j.Harness, j.SessionID)]; s != nil && s.Ended {
+			return false
+		}
+	}
+	return true
+}
+
+// releaseStaleOpenClaims drops "needs you" rows whose "still open" reason is
+// no longer true.
+func (d *Daemon) releaseStaleOpenClaims() {
+	for _, j := range store.SortedJobs(d.Jobs) {
+		if j.State != core.StateNeedsUser {
+			continue
+		}
+		if !strings.HasPrefix(j.Result, "still open somewhere Continuum can't type after 24 hours") &&
+			!strings.HasPrefix(j.Result, "still only an out-of-date copy open after 24 hours") {
+			continue
+		}
+		var st *live.State
+		if d.LiveFn != nil {
+			st = d.LiveFn(j)
+		}
+		if d.shownOpen(j, st) {
+			continue
+		}
+		d.skip(j, "the session is closed")
+	}
+}
+
+// Dismiss removes closed sessions from the status list by dropping their
+// pending and needs-you resumes. Open sessions are left alone. sel is a
+// session selector, or "closed" for every closed one.
+func (d *Daemon) Dismiss(sel string) int {
+	n := 0
+	for _, j := range store.SortedJobs(d.Jobs) {
+		if j.State != core.StatePending && j.State != core.StateNeedsUser {
+			continue
+		}
+		if sel != "closed" && !SelectorMatches(j, sel) {
+			continue
+		}
+		var st *live.State
+		if d.LiveFn != nil {
+			st = d.LiveFn(j)
+		}
+		if d.shownOpen(j, st) {
+			if sel != "closed" {
+				d.logf("%s: still open; not removing it from status", j.Key)
+			}
+			continue
+		}
+		d.skip(j, "removed from status (the session is closed)")
+		n++
+	}
+	if n > 0 {
+		d.logf("removed %d closed session(s) from status", n)
+	}
+	return n
+}
+
 func (d *Daemon) prune() {
+	d.releaseStaleOpenClaims()
 	d.pruneClosed()
 	cutoff := d.Now().Add(-72 * time.Hour)
 	for _, j := range d.Jobs {
@@ -325,7 +490,7 @@ func (d *Daemon) pruneClosed() {
 		}
 		var st *live.State
 		if j.SessionID != "" && d.LiveFn != nil {
-			st = d.LiveFn(j)
+			st = d.adjustLive(j, d.LiveFn(j))
 			checkedAny = true
 		}
 		if d.sessionClosed(j, sess, st) {

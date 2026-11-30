@@ -89,7 +89,7 @@ func TestTrackClosedOffHidesClosedPendingFromStatusListSessions(t *testing.T) {
 		"antigravity:closed-pend": {
 			Key: "antigravity:closed-pend", Harness: "antigravity", SessionID: "closed-pend", Cwd: "/w/app",
 			Location: &core.Location{Kind: "wrapper", Target: "dead-wrap"},
-			Kind: core.KindUsageLimit, State: core.StatePending,
+			Kind:     core.KindUsageLimit, State: core.StatePending,
 			LimitAt: now.Add(-10 * time.Minute), DueAt: now.Add(2 * time.Hour), UpdatedAt: now,
 		},
 	}); err != nil {
@@ -185,6 +185,63 @@ func TestTrackClosedOffHidesClosedPendingFromStatusListSessions(t *testing.T) {
 	})
 	if !strings.Contains(sessAllOut, "closed-p") {
 		t.Fatalf("sessions --all should include closed session:\n%s", sessAllOut)
+	}
+}
+
+func TestDismissRemovesClosedSessionFromStatus(t *testing.T) {
+	sandboxHome(t)
+	p := core.GetPaths()
+	if err := p.Ensure(); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if err := store.SaveJSON(p.Sessions, map[string]*store.Session{
+		"antigravity:closed-pend": {
+			Harness: "antigravity", SessionID: "closed-pend", Cwd: "/w/app",
+			LastSeen: now.Add(-time.Hour),
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveJSON(p.Jobs, map[string]*core.Job{
+		"antigravity:closed-pend": {
+			Key: "antigravity:closed-pend", Harness: "antigravity", SessionID: "closed-pend", Cwd: "/w/app",
+			Kind: core.KindUsageLimit, State: core.StateNeedsUser,
+			Result:    "still open somewhere Continuum can't type after 24 hours: guessed",
+			UpdatedAt: now,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	out := capture(t, func() {
+		if err := cmdDismiss([]string{"closed"}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if !strings.Contains(out, "closed-p") || !strings.Contains(out, "removed 1") {
+		t.Fatalf("dismiss output:\n%s", out)
+	}
+	for _, r := range sessionRows(0) {
+		if r.ID == "closed-pend" {
+			t.Fatalf("closed session still in status: %+v", r)
+		}
+	}
+	if err := cmdDismiss([]string{"x"}); err == nil {
+		t.Fatal("expected usage error")
+	}
+}
+
+func TestSessionRowMatchesHarnessPrefix(t *testing.T) {
+	claude := sessionRow{harness: "claude", Agent: "Claude Code", ID: "01a2aaaa-1111-2222-3333-444444444444"}
+	codex := sessionRow{harness: "codex", Agent: "Codex", ID: "01a2bbbb-1111-2222-3333-444444444444"}
+	if sessionRowMatches(claude, "codex:01a2") {
+		t.Fatal("codex prefix matched a claude session")
+	}
+	if !sessionRowMatches(codex, "codex:01a2") {
+		t.Fatal("codex prefix missed the codex session")
+	}
+	if !sessionRowMatches(claude, "01a2aaaa") {
+		t.Fatal("bare prefix missed the claude session")
 	}
 }
 

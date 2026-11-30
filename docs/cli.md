@@ -31,6 +31,7 @@ Sessions and resumes:
   sessions     List sessions with their state, and which message each gets
   list         Show scheduled and recent resumes
   cancel       Cancel scheduled resumes
+  dismiss      Remove closed sessions from the status list
   resume-now   Resume now instead of waiting for the reset
   recover      Retry a Codex resume that an older Continuum marked delivered
 
@@ -422,6 +423,37 @@ Examples:
   continuum cancel all
 ```
 
+## dismiss
+
+```text
+continuum dismiss - Remove closed sessions from the status list
+
+Usage:
+  continuum dismiss ID|closed
+
+  Drops closed sessions from `continuum status`. A closed session that still has a
+  resume waiting, including one parked as "needs you", is left alone from then
+  on: Continuum will not resume it. Open sessions are kept.
+
+    continuum dismiss 01a224c5    one closed session
+    continuum dismiss closed      every closed session in the status list
+
+  To track and resume only open sessions from now on, use `continuum closed off`.
+  That also drops a resume as soon as its session closes. `continuum closed on`
+  restores the default, which keeps closed sessions queued.
+
+Arguments:
+  ID         a session id, or its first 4+ characters (it must name one closed session)
+  closed     every closed session in `continuum status`
+
+Options:
+  -h, --help             Show this help.
+
+Examples:
+  continuum dismiss 01a224c5
+  continuum dismiss closed
+```
+
 ## resume-now
 
 ```text
@@ -596,6 +628,7 @@ Usage:
   Turn this off to track only open sessions: pending resumes are dropped as soon
   as their session closes, closed sessions are not scheduled from transcripts,
   and `continuum status`, `list` and `sessions` omit closed sessions unless `--all` is given.
+  Sessions already listed can be removed with `continuum dismiss closed` without changing this setting.
   Sets `track_closed_sessions` in ~/.continuum/config.json and applies within seconds.
 
 Arguments:

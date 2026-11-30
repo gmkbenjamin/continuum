@@ -39,6 +39,8 @@ type sessionRow struct {
 	// Copy: another process holding the same conversation (same session_id),
 	// which Continuum doesn't resume.
 	Copy bool `json:"copy,omitempty"`
+	// harness is the agent id (codex), not the display name in Agent.
+	harness string
 }
 
 // sessionRows lists open sessions, sessions seen within window, and any with
@@ -64,7 +66,7 @@ func sessionRows(window time.Duration) []sessionRow {
 		probe := &core.Job{Harness: s.Harness, SessionID: s.ID, Cwd: s.Cwd, Location: s.Location}
 		covered, _ := sc.Covers(probe)
 		row := sessionRow{
-			Agent: s.Harness, ID: s.ID, Name: s.Name, Folder: s.Cwd, Open: s.Open, Covered: covered,
+			Agent: s.Harness, harness: s.Harness, ID: s.ID, Name: s.Name, Folder: s.Cwd, Open: s.Open, Covered: covered,
 			Message: msgs.Resolve(probe, false, cfg, r).Source, LastSeen: s.LastSeen, PID: s.PID,
 		}
 		if r != nil && r.Harness(s.Harness) != nil {
@@ -108,7 +110,7 @@ func wrapperRows(wrappers []daemon.SnapshotWrapper, cfg core.Config, r *rules.Ru
 		loc := &core.Location{Kind: "wrapper", Target: w.ID}
 		probe := &core.Job{Harness: w.Harness, Cwd: w.Cwd, Location: loc}
 		covered, _ := sc.Covers(probe)
-		row := sessionRow{Agent: w.Harness, Folder: w.Cwd, Open: true, Covered: covered,
+		row := sessionRow{Agent: w.Harness, harness: w.Harness, Folder: w.Cwd, Open: true, Covered: covered,
 			Message: msgs.Resolve(probe, false, cfg, r).Source, LastSeen: w.Started, Wrapper: w.ID,
 			State: "active", Detail: "open (in Continuum's wrapper)"}
 		if h := r.Harness(w.Harness); h != nil && h.DisplayName != "" {
