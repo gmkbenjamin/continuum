@@ -369,10 +369,12 @@ func (d *Daemon) limitEvent(ev core.Event, sess *store.Session) {
 			delete(d.Jobs, twin.Key)
 			twin.Key, twin.SessionID, twin.Harness = key, ev.SessionID, ev.Harness
 			if old := d.Jobs[key]; old != nil {
-				if old.State == core.StatePending || recentlyDelivered(old, ev.At) {
+				if old.State == core.StatePending {
 					twin.Attempts = old.Attempts
 				}
-				if recentlyDelivered(old, ev.At) {
+				if continuesRetryBudget(old, ev.Kind, ev.At, ev.ResetAt) {
+					twin.Attempts = old.Attempts
+					twin.RetryResetUnconfirmed = d.awaitingRetryReset(old, ev.Kind, ev.At, ev.ResetAt)
 					if staleReset(old, twin.ResetAt) {
 						twin.ResetAt, twin.ResetKnown = time.Time{}, false
 					}
@@ -413,6 +415,12 @@ func (d *Daemon) limitEvent(ev core.Event, sess *store.Session) {
 	}
 	if j != nil {
 		switch {
+		case j.State == core.StateNeedsUser && j.RetryResetUnconfirmed && !j.ManualResumeOnly &&
+			ev.Kind == core.KindUsageLimit && !screenSourced(ev.Source) &&
+			ev.ResetAt.After(ev.At) && ev.ResetAt.After(j.LimitAt) &&
+			ev.At.Sub(j.LimitAt).Abs() <= 2*time.Minute:
+			// A second report supplied the missing reset for this stall.
+			// Schedule it below as the first resume for the new window.
 		case j.State == core.StatePending && ev.Source != opencode.LocationKind &&
 			ev.Kind != core.KindNeverResume && !ev.At.After(j.LimitAt.Add(2*time.Minute)):
 			// The same limit seen by another observer (hook + transcript).
@@ -446,7 +454,7 @@ func (d *Daemon) limitEvent(ev core.Event, sess *store.Session) {
 		if ev.ResetAt.IsZero() && j.ResetKnown && j.ResetAt.After(ev.At) {
 			ev.ResetAt = j.ResetAt
 		}
-	} else if recentlyDelivered(j, ev.At) {
+	} else if continuesRetryBudget(j, ev.Kind, ev.At, ev.ResetAt) {
 		attempts = j.Attempts // the resume hit a limit again: keep counting
 		// The same reset time as the limit already resumed means either an old
 		// message seen again (a redraw) or a reset that has not happened yet.
@@ -465,6 +473,8 @@ func (d *Daemon) limitEvent(ev core.Event, sess *store.Session) {
 		LimitAt:         ev.At, CreatedAt: now, UpdatedAt: now, Attempts: attempts,
 		State: core.StatePending, Sources: []string{ev.Source}, Hit: ev.Hit, LimitID: ev.LimitID,
 	}
+	nj.RetryResetUnconfirmed = attempts >= d.Rules.Defaults.MaxAttempts &&
+		d.awaitingRetryReset(j, ev.Kind, ev.At, ev.ResetAt)
 	if nj.Model == "" {
 		if s := d.sessionAt(ev.Harness, ev.Location, sess); s != nil {
 			nj.Model = s.Model
@@ -699,6 +709,23 @@ func (d *Daemon) merge(j *core.Job, ev core.Event) {
 
 func recentlyDelivered(j *core.Job, at time.Time) bool {
 	return j != nil && j.State == core.StateDelivered && at.Sub(j.DeliveredAt) < 6*time.Hour
+}
+
+func continuesRetryBudget(prev *core.Job, kind string, at, resetAt time.Time) bool {
+	return recentlyDelivered(prev, at) && (!resetAt.After(at) || !retryWindowElapsed(prev, kind, at))
+}
+
+func retryWindowElapsed(prev *core.Job, kind string, at time.Time) bool {
+	// A limit reported immediately after delivery may be the provider
+	// extending its previous reset estimate. Keep counting those retries.
+	start := resumeStart(prev)
+	return kind == core.KindUsageLimit && prev.Kind == core.KindUsageLimit &&
+		prev.ResetKnown && !prev.ResetAt.After(start) && at.Sub(start) >= 2*time.Minute
+}
+
+func (d *Daemon) awaitingRetryReset(prev *core.Job, kind string, at, resetAt time.Time) bool {
+	return resetAt.IsZero() && recentlyDelivered(prev, at) &&
+		prev.Attempts >= d.Rules.Defaults.MaxAttempts && retryWindowElapsed(prev, kind, at)
 }
 
 func staleReset(prev *core.Job, resetAt time.Time) bool {

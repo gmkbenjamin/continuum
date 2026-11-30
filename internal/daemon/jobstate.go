@@ -70,6 +70,7 @@ func clearJobWait(j *core.Job) {
 
 func markJobPending(j *core.Job, dueAt, now time.Time) {
 	clearJobWait(j)
+	j.RetryResetUnconfirmed = false
 	j.State = core.StatePending
 	j.Result = ""
 	j.DueAt = dueAt

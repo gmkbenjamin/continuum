@@ -921,6 +921,21 @@ func TestAdoptionStopsAtMaxAttempts(t *testing.T) {
 	}
 }
 
+func TestAdoptionGetsFreshRetryBudgetAtNewReset(t *testing.T) {
+	h, pane := adoptionSetup(t, "new-window")
+	h.d.Jobs["claude:s1"] = &core.Job{
+		Key: "claude:s1", Harness: "claude", SessionID: "s1", Kind: core.KindUsageLimit,
+		State: core.StateDelivered, Attempts: h.d.Rules.Defaults.MaxAttempts,
+		ResetAt: h.now.Add(-10 * time.Minute), ResetKnown: true,
+		DeliveredAt: h.now.Add(-9 * time.Minute), LimitAt: h.now.Add(-time.Hour),
+	}
+	screenLimit(h, pane, 30*time.Minute)
+	h.advance(40 * time.Minute)
+	if job := h.d.Jobs["claude:s1"]; len(h.delivered) != 1 || job.State != core.StateDelivered || job.Attempts != 1 {
+		t.Fatalf("new window did not resume with its own retry budget: %+v", job)
+	}
+}
+
 // A print-mode or SDK run in the pane isn't resumed.
 func TestAdoptionSkipsPrintMode(t *testing.T) {
 	h, pane := adoptionSetup(t, "pm1")

@@ -146,6 +146,9 @@ type Job struct {
 	// ResumeSettled: the resumed turn ended (or the user moved on), so a
 	// later failed turn is not the resume failing.
 	ResumeSettled bool `json:"resume_settled,omitempty"`
+	// RetryResetUnconfirmed: the retry cap was reached after the previous
+	// window elapsed, and this stall has yet to report its reset time.
+	RetryResetUnconfirmed bool `json:"retry_reset_unconfirmed,omitempty"`
 	// ManualResumeOnly prevents another send when the prompt is known to
 	// have been queued or may already have arrived.
 	ManualResumeOnly bool `json:"manual_resume_only,omitempty"`

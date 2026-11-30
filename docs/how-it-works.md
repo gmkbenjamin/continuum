@@ -267,8 +267,9 @@ that came due while asleep run as soon as the computer wakes.
   marked **needs you** and never retried, not even by `continuum resume-now`.
 - **One stall, one resume,** even when the hook, transcript and screen all report it.
   It never types twice into the same pane for one stall.
-- **Limits on retries.** It gives up after 8 attempts (`max_attempts`), and doesn't
-  schedule resets further away than `max_wait_hours` (default 8 days).
+- **Limits on retries.** It gives up after 8 attempts (`max_attempts`). When it
+  detects a new quota window, the retry count starts over. It schedules resets up to
+  `max_wait_hours` away (default 8 days).
 - **Dry runs.** `"dry_run": true` logs what would happen without typing or running
   anything. Everything is recorded in `~/.continuum/history.jsonl`.
 - **Hooks can't break an agent.** They take about 4 ms, print nothing, and always exit

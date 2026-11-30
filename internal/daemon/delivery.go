@@ -342,7 +342,7 @@ func (d *Daemon) adoptPaneSession(j *core.Job) bool {
 		d.logf("%s: %s", j.Key, why)
 		return false
 	}
-	if recentlyDelivered(o, j.LimitAt) {
+	if continuesRetryBudget(o, j.Kind, j.LimitAt, j.ResetAt) {
 		// Resumed shortly before and on a limit again: one more attempt of
 		// the same resume (as a session's own re-limit is), so the attempt
 		// limit holds, and the reset that was used up isn't trusted again:
@@ -350,6 +350,7 @@ func (d *Daemon) adoptPaneSession(j *core.Job) bool {
 		// backoff. A screen merely not redrawn yet is dropped before then,
 		// when the wrapper reports the pane active.
 		j.Attempts = o.Attempts
+		j.RetryResetUnconfirmed = d.awaitingRetryReset(o, j.Kind, j.LimitAt, j.ResetAt)
 		if d.stopAtMaxAttempts(j) {
 			return false
 		}

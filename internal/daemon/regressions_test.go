@@ -577,6 +577,93 @@ func TestScopePruneKeepsAChoiceMadeMeanwhile(t *testing.T) {
 	}
 }
 
+func TestCodexRetryBudgetAcrossQuotaWindows(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		resetAfterHit time.Duration
+		resumedEarly  bool
+		wrapperFirst  bool
+		immediateHit  bool
+		enriched      bool
+		wantFresh     bool
+	}{
+		{name: "new window", resetAfterHit: 4 * time.Hour, wantFresh: true},
+		{name: "new window seen by wrapper first", resetAfterHit: 4 * time.Hour, wrapperFirst: true, wantFresh: true},
+		{name: "same reset", resetAfterHit: -8 * time.Minute},
+		{name: "unknown reset"},
+		{name: "future reset in second report", enriched: true, wantFresh: true},
+		{name: "future reset after wrapper rekey", wrapperFirst: true, enriched: true, wantFresh: true},
+		{name: "early retry", resetAfterHit: 4 * time.Hour, resumedEarly: true},
+		{name: "reset estimate moved immediately", resetAfterHit: 4 * time.Hour, immediateHit: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := setup(t)
+			first := limitEvent(h, "s1", 5*time.Minute)
+			first.Harness, first.Source, first.LimitID = "codex", "rollout", "codex"
+			h.d.Handle(first)
+			previous := h.d.Jobs["codex:s1"]
+			previous.Attempts = h.d.Rules.Defaults.MaxAttempts - 1
+			if tc.resumedEarly {
+				h.d.control("resume-now s1")
+				h.advance(time.Second)
+			} else {
+				h.advance(6 * time.Minute)
+			}
+			if previous.State != core.StateDelivered {
+				t.Fatalf("previous resume was not delivered: %+v", previous)
+			}
+
+			h.now = first.ResetAt.Add(8 * time.Minute)
+			if tc.immediateHit {
+				h.now = previous.DeliveredAt.Add(time.Minute)
+			}
+			hit := first
+			hit.At, hit.ResetAt = h.now, time.Time{}
+			if tc.resetAfterHit != 0 {
+				hit.ResetAt = hit.At.Add(tc.resetAfterHit)
+			}
+			if tc.wrapperFirst {
+				screen := hit
+				screen.Harness, screen.Source, screen.SessionID = "generic", "wrapper", ""
+				h.d.Handle(screen)
+				if h.d.Jobs["generic@tmux:%1"] == nil {
+					t.Fatal("no wrapper job to re-key")
+				}
+			}
+			h.d.Handle(hit)
+			job := h.d.Jobs["codex:s1"]
+			if tc.enriched {
+				if job.State != core.StateNeedsUser || job.Attempts != previous.Attempts {
+					t.Fatalf("the job did not stop at the retry cap while the reset was unknown: %+v", job)
+				}
+				hit.At = hit.At.Add(time.Second)
+				hit.ResetAt = hit.At.Add(4 * time.Hour)
+				screen := hit
+				screen.Source = "wrapper"
+				h.d.Handle(screen)
+				if h.d.Jobs["codex:s1"].State != core.StateNeedsUser {
+					t.Fatal("a screen report overrode the retry cap")
+				}
+				h.d.Handle(hit)
+				job = h.d.Jobs["codex:s1"]
+			}
+			if !tc.wantFresh {
+				if job.State != core.StateNeedsUser || job.Attempts != previous.Attempts {
+					t.Fatalf("retry cap was not preserved: %+v", job)
+				}
+				return
+			}
+			if job.State != core.StatePending || job.Attempts != 0 || !job.ResetAt.Equal(hit.ResetAt) {
+				t.Fatalf("new window was not scheduled with a fresh retry budget: %+v", job)
+			}
+			h.advance(job.DueAt.Sub(h.now))
+			if job.State != core.StateDelivered || job.Attempts != 1 || len(h.delivered) != 2 {
+				t.Fatalf("new window did not resume: %+v, deliveries=%d", job, len(h.delivered))
+			}
+		})
+	}
+}
+
 func TestWrapperRekeyPreservesDeliveredAttemptsAndMaxAttempts(t *testing.T) {
 	h := setup(t)
 	maxA := h.d.Rules.Defaults.MaxAttempts
