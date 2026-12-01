@@ -282,3 +282,46 @@ func TestClaudeGraceStopCutOff(t *testing.T) {
 		t.Fatalf("want the limit error with its reset time only, got %+v", evs)
 	}
 }
+
+func TestClaudeSidechainAndLatchedEntrypointIgnored(t *testing.T) {
+	r := loadRules(t)
+	path := filepath.Join(t.TempDir(), "sub.jsonl")
+	sidechain := []string{
+		`{"type":"user","isSidechain":true,"sessionId":"s-sub","cwd":"/w","timestamp":"2026-11-19T10:00:00Z","message":{"role":"user","content":"subtask"}}`,
+		`{"type":"assistant","sessionId":"s-sub","cwd":"/w","timestamp":"2026-11-19T10:00:05Z","isApiErrorMessage":true,"error":"rate_limit","message":{"content":[{"type":"text","text":"You've hit your limit"}]}}`,
+	}
+	if evs := ParseClaudeState(r, path, writeLines(t, path, sidechain), &ClaudeState{}, time.UTC); len(evs) != 0 {
+		t.Fatalf("sidechain transcript emitted events: %+v", evs)
+	}
+
+	sdk := []string{
+		`{"type":"user","entrypoint":"sdk-ts","sessionId":"s-sdk","cwd":"/w","timestamp":"2026-11-19T10:00:00Z","message":{"role":"user","content":"run"}}`,
+		`{"type":"assistant","sessionId":"s-sdk","cwd":"/w","timestamp":"2026-11-19T10:00:05Z","isApiErrorMessage":true,"error":"rate_limit","message":{"content":[{"type":"text","text":"You've hit your limit"}]}}`,
+	}
+	if evs := ParseClaudeState(r, path, writeLines(t, path, sdk), &ClaudeState{}, time.UTC); len(evs) != 0 {
+		t.Fatalf("sdk transcript emitted events on line without entrypoint: %+v", evs)
+	}
+	// Returning to main thread (isSidechain:false) or interactive CLI (entrypoint:cli)
+	// must un-latch and resume normal tracking.
+	resumedMain := []string{
+		`{"type":"user","isSidechain":true,"sessionId":"s-mix","cwd":"/w","timestamp":"2026-11-19T10:00:00Z","message":{"role":"user","content":"btw"}}`,
+		`{"type":"assistant","isSidechain":false,"entrypoint":"cli","sessionId":"s-mix","cwd":"/w","timestamp":"2026-11-19T10:00:05Z","isApiErrorMessage":true,"error":"rate_limit","message":{"content":[{"type":"text","text":"You've hit your limit"}]}}`,
+	}
+	if evs := ParseClaudeState(r, path, writeLines(t, path, resumedMain), &ClaudeState{}, time.UTC); len(evs) != 1 || evs[0].Kind != core.KindUsageLimit {
+		t.Fatalf("main thread after inline sidechain was silenced: %+v", evs)
+	}
+}
+
+func TestCodexStringAndTaggedErrorInfo(t *testing.T) {
+	r := loadRules(t)
+	path := filepath.Join(t.TempDir(), "rollout-2026-11-19T10-00-00-0c0de000-0000-7000-8000-000000000099.jsonl")
+	lines := []string{
+		`{"timestamp":"2026-11-19T10:00:00Z","type":"session_meta","payload":{"id":"0c0de000-0000-7000-8000-000000000099","cwd":"/w"}}`,
+		`{"timestamp":"2026-11-19T10:00:05Z","type":"event_msg","payload":{"type":"error","codex_error_info":"usage_limit_exceeded"}}`,
+		`{"timestamp":"2026-11-19T10:00:10Z","type":"event_msg","payload":{"type":"error","codex_error_info":{"server_overloaded":{}}}}`,
+	}
+	evs := ParseCodex(r, path, writeLines(t, path, lines), &CodexState{}, time.UTC)
+	if len(evs) != 2 || evs[0].Kind != core.KindUsageLimit || evs[1].Kind != core.KindTransient {
+		t.Fatalf("codex error_info parsing = %+v, want [usage_limit, transient]", evs)
+	}
+}

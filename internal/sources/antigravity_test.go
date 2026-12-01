@@ -175,3 +175,41 @@ func TestParseAntigravityUserInputIsTurnStart(t *testing.T) {
 		t.Fatalf("expected [answered activity, TurnStart activity], got %+v", evs)
 	}
 }
+
+func TestAntigravityErrorPrefersMetadataOverContent(t *testing.T) {
+	r := loadRules(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "brain", "conv-err", ".system_generated", "logs", "transcript.jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// A failed PLANNER_RESPONSE with an unrelated error code must not classify
+	// partial model prose discussing rate limits as a usage_limit.
+	lines := writeLines(t, path, []string{
+		`{"step_index":0,"source":"MODEL","type":"PLANNER_RESPONSE","status":"ERROR","created_at":"2026-11-28T07:00:00Z","error":{"code":"INVALID_ARGUMENT","message":"bad request"},"content":"Here is a regex for usage limit reached in tests."}`,
+		`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"ERROR","created_at":"2026-11-28T07:01:00Z","error":{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":"Quota reached. Resets in 2h30m."}},"content":"We also test billing_error and invalid api key."}`,
+	})
+	evs := ParseAntigravityState(r, path, lines, &AntigravityState{}, time.UTC)
+	if len(evs) != 1 || evs[0].Kind != core.KindUsageLimit || evs[0].ResetAt.IsZero() {
+		t.Fatalf("got %+v, want single usage_limit with parsed ResetAt from nested error.message", evs)
+	}
+}
+
+func TestAntigravityIgnoresInFlightSDKRetryAttempt(t *testing.T) {
+	r := loadRules(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "brain", "conv-retry", ".system_generated", "logs", "transcript.jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	lines := writeLines(t, path, []string{
+		`{"step_index":158,"source":"SYSTEM","type":"ERROR_MESSAGE","status":"DONE","error":"API error (attempt 1): Error 429, Message: You exceeded your current quota, please check your plan and billing details. Generate content input tokens per minute limit exceeded on Tier 1. Please retry in 10.4s., Status: RESOURCE_EXHAUSTED","created_at":"2026-12-01T11:42:49Z"}`,
+		`{"step_index":159,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-01T11:43:00Z","model":"gemini-4-neon-high","content":"done"}`,
+	})
+	evs := ParseAntigravityState(r, path, lines, &AntigravityState{}, time.UTC)
+	for _, ev := range evs {
+		if ev.Kind == core.KindNeverResume || ev.Kind == core.KindUsageLimit || ev.Kind == core.KindTransient {
+			t.Fatalf("in-flight SDK retry emitted stall event: %+v", ev)
+		}
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -12,6 +13,11 @@ import (
 	"github.com/continuum-dev/continuum/internal/resettime"
 	"github.com/continuum-dev/continuum/internal/rules"
 )
+
+// antigravityRetryAttemptRe matches intermediate in-flight SDK retry logs
+// written to transcript.jsonl while Antigravity CLI is still retrying a turn
+// internally (e.g. "API error (attempt 1): Error 429, ... Please retry in 10s").
+var antigravityRetryAttemptRe = regexp.MustCompile(`(?im)^\s*api\s+error\s+\(attempt\s+\d+\):`)
 
 // antigravityLine is the subset of an Antigravity CLI transcript.jsonl entry
 // Continuum reads. Unknown fields are ignored.
@@ -160,17 +166,25 @@ func ParseAntigravityState(r *rules.Rules, path string, lines []Line, st *Antigr
 			At: at, Source: "transcript", TranscriptSize: ln.EndPos,
 		}
 		content := ContentText(al.Content)
-		errCode := strings.TrimSpace(errString(al.Error))
+		errCode, errDetail := antigravityErrorParts(al.Error)
 		isErr := strings.EqualFold(al.Type, "ERROR_MESSAGE") ||
 			strings.EqualFold(al.Type, "ERROR") ||
 			(strings.EqualFold(al.Type, "PLANNER_RESPONSE") && (strings.EqualFold(al.Status, "ERROR") ||
 				strings.EqualFold(al.Status, "FAILED") ||
-				errCode != "" || al.ErrorMessage != ""))
+				errCode != "" || errDetail != "" || al.ErrorMessage != ""))
 
 		switch {
 		case isErr:
-			text := joinUniqueNonEmpty(errCode, al.ErrorMessage, al.UserMessage, al.Message, content)
+			errMeta := joinUniqueNonEmpty(errCode, errDetail, al.ErrorMessage, al.UserMessage, al.Message)
+			text := errMeta
 			if text == "" {
+				text = content
+			}
+			if text == "" {
+				continue
+			}
+			if strings.EqualFold(al.Type, "ERROR_MESSAGE") && antigravityRetryAttemptRe.MatchString(text) {
+				// Intermediate SDK retry within an active turn; not a stalled turn.
 				continue
 			}
 			ev := base
@@ -251,6 +265,46 @@ func ParseAntigravityState(r *rules.Rules, path string, lines []Line, st *Antigr
 		events = append(events, *lastActivity)
 	}
 	return events
+}
+
+func antigravityErrorParts(raw json.RawMessage) (code, msg string) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return "", ""
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return strings.TrimSpace(s), ""
+	}
+	var m map[string]any
+	if json.Unmarshal(raw, &m) == nil {
+		return extractErrorMap(m)
+	}
+	return "", ""
+}
+
+func extractErrorMap(m map[string]any) (code, msg string) {
+	// Unwrap Google REST nested {"error": {"code": 429, "message": "...", "status": "..."}}.
+	if inner, ok := m["error"].(map[string]any); ok {
+		code, msg = extractErrorMap(inner)
+	}
+	if code == "" {
+		for _, k := range []string{"status", "code", "type", "error"} {
+			if v, ok := m[k].(string); ok && strings.TrimSpace(v) != "" {
+				code = strings.TrimSpace(v)
+				break
+			}
+		}
+	}
+	var parts []string
+	if msg != "" {
+		parts = append(parts, msg)
+	}
+	for _, k := range []string{"userErrorMessage", "message", "details"} {
+		if v, ok := m[k].(string); ok && strings.TrimSpace(v) != "" {
+			parts = append(parts, strings.TrimSpace(v))
+		}
+	}
+	return code, joinUniqueNonEmpty(parts...)
 }
 
 func joinUniqueNonEmpty(parts ...string) string {

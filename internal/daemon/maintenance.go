@@ -211,6 +211,18 @@ func (d *Daemon) reconcileInstances() {
 		}
 		d.cleanupDeadWrapper(wid, pid, now)
 	}
+	// Self-heal sessions whose wrapper is live right now and still hosts this
+	// exact session, but still carry a stale Ended flag from an earlier exit.
+	for _, s := range d.Sessions {
+		if s != nil && s.Ended && s.Location != nil && s.Location.Kind == "wrapper" {
+			if _, ok := alive[s.Location.Target]; ok {
+				if inst := d.Instances[s.Location.Target]; inst != nil && inst.ActiveSessionID == s.SessionID {
+					s.Ended = false
+					d.dirty = true
+				}
+			}
+		}
+	}
 }
 
 // boundWrapper resolves a uniquely matching live Continuum wrapper for

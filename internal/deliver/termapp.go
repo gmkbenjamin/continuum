@@ -110,12 +110,15 @@ func viaTerminalApp(o Options, h *rules.Harness, job *core.Job) (Result, error) 
 			return Result{Via: name, Detail: "dry run: would type into " + where}, nil
 		}
 		if _, err := termRun(fill(app.SendText, map[string]string{"id": id, "text": o.Prompt})); err != nil {
+			if strings.Contains(strings.ToLower(err.Error()), "timed out") {
+				return Result{}, fmt.Errorf("%w: %s: %s", ErrUnconfirmed, app.Name, firstLine(err.Error()))
+			}
 			reasons = append(reasons, app.Name+": "+firstLine(err.Error()))
 			continue
 		}
 		time.Sleep(time.Duration(max(o.Rules.Defaults.EnterDelayMS, 100)) * time.Millisecond)
 		if _, err := termRun(fill(app.SendEnter, map[string]string{"id": id})); err != nil {
-			return Result{}, fmt.Errorf("%s: typed the prompt but could not press Enter: %v", where, err)
+			return Result{}, fmt.Errorf("%w: %s: typed the prompt but could not press Enter: %v", ErrUnconfirmed, where, err)
 		}
 		return Result{Via: name, Detail: "typed into " + where}, nil
 	}

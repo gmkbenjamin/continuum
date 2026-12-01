@@ -489,9 +489,13 @@ func (r *Rules) compile() error {
 		return fmt.Errorf("blocking_patterns: %w", berr)
 	}
 	for name, h := range r.Harnesses {
-		if h.UseCommonPatterns && !h.commonMerged {
+		if !h.commonMerged {
 			h.commonMerged = true
-			h.Patterns = append(h.Patterns, r.Defaults.CommonPatterns...)
+			if h.UseCommonPatterns {
+				h.Patterns = append(h.Patterns, r.Defaults.CommonPatterns...)
+			}
+			// Every harness inherits common billing/auth/context-limit exclusions
+			// so non-retryable errors never trigger wasted resume attempts.
 			h.NeverResumePatterns = append(h.NeverResumePatterns, r.Defaults.CommonNeverResumePatterns...)
 		}
 		for i := range h.Patterns {
@@ -674,7 +678,27 @@ func anyMatch(res []*regexp.Regexp, text string) bool {
 	return false
 }
 
-func (h *Harness) NeverResume(text string) bool    { return h != nil && anyMatch(h.neverResume, text) }
+var (
+	reBillingCycle      = regexp.MustCompile(`(?i)\bbilling\s+(?:period|cycle)\b`)
+	rePlanBillingBoiler = regexp.MustCompile(`(?i)check\s+your\s+plan\s+and\s+billing\s+details`)
+	reRetryableRate     = regexp.MustCompile(`(?i)(?:per\s+(?:minute|day)|Per(?:Minute|Day)|"?retryDelay"?\s*:\s*"?[1-9]\d*(?:\.\d+)?s"?|retry\s+in\s+\d)`)
+	reZeroQuotaLimit    = regexp.MustCompile(`(?i)(?:\blimit|"?quotaValue"?)\s*:\s*"?0(?:\.0+)?"?(?:\b|,|\s|\]|\})`)
+)
+
+func (h *Harness) NeverResume(text string) bool {
+	if h == nil {
+		return false
+	}
+	// Strip benign billing-window phrases ("for this billing period") and
+	// provider 429 rate-limit boilerplate ("check your plan and billing details"
+	// when accompanied by a per-minute/per-day limit or retryDelay and non-zero
+	// quota) so retryable API rate limits aren't misclassified as billing stops.
+	cleaned := reBillingCycle.ReplaceAllString(text, "")
+	if rePlanBillingBoiler.MatchString(cleaned) && reRetryableRate.MatchString(cleaned) && !reZeroQuotaLimit.MatchString(cleaned) {
+		cleaned = rePlanBillingBoiler.ReplaceAllString(cleaned, "")
+	}
+	return anyMatch(h.neverResume, cleaned)
+}
 func (h *Harness) LimitResetUsed(text string) bool { return h != nil && anyMatch(h.limitReset, text) }
 func (h *Harness) NativeWaiting(text string) bool  { return h != nil && anyMatch(h.nativeWait, text) }
 func (h *Harness) NativeGaveUp(text string) bool   { return h != nil && anyMatch(h.nativeGaveUp, text) }
@@ -699,6 +723,11 @@ func (h *Harness) IgnoredEntrypoint(ep string) bool {
 	return h != nil && ep != "" && anyMatch(h.ignoreEntry, ep)
 }
 
+var (
+	reInlineFlags = regexp.MustCompile(`\(\?[imsU\-]+:?`)
+	reEscapedMeta = regexp.MustCompile(`\\[dDwWsSbBAzZ]`)
+)
+
 // HasStrongUIMarker is HasUIMarker without the one-symbol markers (a prompt
 // character or a box corner), which a shell prompt or an editor can show too.
 func (h *Harness) HasStrongUIMarker(text string) bool {
@@ -706,8 +735,10 @@ func (h *Harness) HasStrongUIMarker(text string) bool {
 		return false
 	}
 	for i, re := range h.uiMarkers {
+		clean := reInlineFlags.ReplaceAllString(h.UIMarkers[i], "")
+		clean = reEscapedMeta.ReplaceAllString(clean, "")
 		letters := 0
-		for _, c := range h.UIMarkers[i] {
+		for _, c := range clean {
 			if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' {
 				letters++
 			}

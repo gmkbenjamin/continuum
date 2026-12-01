@@ -157,16 +157,25 @@ func BuildEvent(r *rules.Rules, harness string, in Input, env map[string]string,
 	case "sessionend":
 		ev.Kind = core.KindSessionEnd
 	case "stopfailure":
-		text := strings.TrimSpace(in.LastAssistantMessage + "\n" + in.ErrorDetails)
+		errDetails := strings.TrimSpace(in.ErrorDetails)
+		lastMsg := strings.TrimSpace(in.LastAssistantMessage)
+		text := strings.TrimSpace(lastMsg + "\n" + errDetails)
 		errCode := rawString(in.Error)
+		// Classify ErrorDetails first when present so unrelated assistant prose
+		// cannot hijack error classification; fall back to LastAssistantMessage
+		// only when ErrorDetails is empty (or did not classify).
+		classifyText := errDetails
+		if classifyText == "" {
+			classifyText = lastMsg
+		}
 		switch {
-		case h.NeverResume(text + "\n" + errCode):
+		case h.NeverResume(classifyText + "\n" + errCode):
 			// Billing and sign-in errors need a person, also when only the
 			// error code says so (the rules name codes like
 			// authentication_failed).
 			ev.Kind = core.KindNeverResume
 		default:
-			if m := h.Classify(text, 8); m != nil {
+			if m := h.Classify(classifyText, 8); m != nil {
 				ev.Kind = m.Kind
 			} else if k, ok := h.StopFailureKinds[errCode]; ok {
 				ev.Kind = k
@@ -182,8 +191,12 @@ func BuildEvent(r *rules.Rules, harness string, in Input, env map[string]string,
 		}
 		ev.Message = text
 		if ev.Kind == core.KindUsageLimit {
-			if t, ok := resettime.Parse(text, now, time.Local); ok {
+			if t, ok := resettime.Parse(classifyText, now, time.Local); ok {
 				ev.ResetAt = t
+			} else if classifyText != text {
+				if t, ok := resettime.Parse(text, now, time.Local); ok {
+					ev.ResetAt = t
+				}
 			}
 		}
 	case "stop", "afteragentresponse":
@@ -585,10 +598,24 @@ func interactive(r *rules.Rules, harness string, tree map[int]proc.Node, ppid in
 		return true
 	}
 	rest := args[1:]
-	// An agent under an interpreter: the script it runs comes first
-	// (node …/cursor-agent/…/index.js -p "…").
-	for len(rest) > 0 && looksLikeScript(rest[0]) {
-		rest = rest[1:]
+	// An agent under an interpreter (node, bun, python...): runtime flags
+	// (e.g. node --no-warnings) and the script path come before the agent's
+	// own arguments. Only strip them when args[0] is an interpreter so
+	// non-interpreter commands like `gemini -p ./foo.js` never lose `-p`.
+	if r.IsInterpreter(args[0]) {
+		for i, a := range rest {
+			if looksLikeScript(a) {
+				rest = rest[i+1:]
+				break
+			}
+			if !strings.HasPrefix(a, "-") {
+				break
+			}
+		}
+	} else {
+		for len(rest) > 0 && looksLikeScript(rest[0]) {
+			rest = rest[1:]
+		}
 	}
 	return h.Wrap.Wants(rest)
 }

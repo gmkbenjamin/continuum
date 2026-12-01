@@ -11,12 +11,13 @@ import (
 )
 
 var (
-	unitPat     = `(?:days?|d|hours?|hrs?|hr|h|minutes?|mins?|min|m|seconds?|secs?|sec|s)`
-	anchorRe    = regexp.MustCompile(`(?i)(?:\bresets?|\breset\s+(?:at|on|in)|try\s+again|available\s+(?:again\s+)?(?:at|on|in)|will\s+reset|until|wait\s+until)\b`)
-	relRe       = regexp.MustCompile(`(?i)\b(?:in|after)\s+(\d+(?:\.\d+)?\s*` + unitPat + `(?:[\s,]*(?:and\s+)?\d+(?:\.\d+)?\s*` + unitPat + `)*)\b`)
+	unitPat     = `(?:weeks?|wks?|wk|w|days?|d|hours?|hrs?|hr|h|minutes?|mins?|min|m|seconds?|secs?|sec|s)`
+	anchorRe    = regexp.MustCompile(`(?i)(?:\bresets?|\breset\s+(?:at|on|in)|try\s+again|retry\s+(?:in|at|after)|available\s+(?:again\s+)?(?:at|on|in)|will\s+reset|until|wait\s+until)\b|(?i)\bwait\s+(?:about\s+|approximately\s+|~\s*)?\d+`)
+	relRe       = regexp.MustCompile(`(?i)\b(?:in|after|wait)\s+(?:(?:about|approximately|approx\.?)\s+|~\s*)?(\d+(?:\.\d+)?\s*` + unitPat + `(?:[\s,]*(?:and\s+)?\d+(?:\.\d+)?\s*` + unitPat + `)*)\b`)
+	relHMSRe    = regexp.MustCompile(`(?i)\b(?:in|wait)\s+(\d{1,2}):([0-5]\d):([0-5]\d)\b`)
 	relPart     = regexp.MustCompile(`(?i)(\d+(?:\.\d+)?)\s*(` + unitPat + `)`)
-	tzRe        = regexp.MustCompile(`\(\s*([A-Za-z]+(?:/[A-Za-z0-9_+\-]+)+|UTC|GMT|[A-Z]{3,4})\s*\)|\b(UTC|GMT)\b`)
-	isoRe       = regexp.MustCompile(`\b(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?\s*(Z|[+-]\d{2}:?\d{2})?)?`)
+	tzRe        = regexp.MustCompile(`\(\s*([A-Za-z]+(?:/[A-Za-z0-9_+\-]+)+|[A-Z]{2,4})\s*\)|\b(UTC|GMT|PST|PDT|EST|EDT|CST|CDT|MST|MDT|PT|ET|CT|MT|BST|CET|CEST|IST|JST|AEST|AEDT|AWST|NZST|NZDT|SGT|HKT)\b`)
+	isoRe       = regexp.MustCompile(`(?i)\b(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?\s*(Z|[+-]\d{2}:?\d{2})?)?`)
 	months      = `(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)`
 	mdRe        = regexp.MustCompile(`(?i)\b` + months + `\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b(?:,?\s+(\d{4})\b)?`)
 	dmRe        = regexp.MustCompile(`(?i)\b(\d{1,2})(?:st|nd|rd|th)?\s+` + months + `\.?(?:,?\s+(\d{4})\b)?`)
@@ -70,13 +71,143 @@ func Parse(text string, ref time.Time, local *time.Location) (time.Time, bool) {
 	return time.Time{}, false
 }
 
+func firstAbsoluteIndex(seg string) int {
+	best := len(seg) + 1
+	for _, re := range []*regexp.Regexp{isoRe, numericMDRe, ampmRe} {
+		if loc := re.FindStringIndex(seg); loc != nil && loc[0] < best {
+			best = loc[0]
+		}
+	}
+	if loc := dowRe.FindStringIndex(seg); loc != nil && loc[0] < best && !strings.EqualFold(seg[loc[0]:loc[1]], "today") {
+		best = loc[0]
+	}
+	if loc := findMDIndex(seg); loc != nil && loc[0] < best {
+		best = loc[0]
+	}
+	if loc := dmRe.FindStringIndex(seg); loc != nil && loc[0] < best {
+		best = loc[0]
+	}
+	if loc := findHHMMIndex(seg); loc != nil && loc[0] < best {
+		best = loc[0]
+	}
+	return best
+}
+
+func findMDIndex(seg string) []int {
+	for _, loc := range mdRe.FindAllStringSubmatchIndex(seg, -1) {
+		// Avoid English modal verb "may 1)" / "may 2:" in numbered lists, without
+		// rejecting valid parenthesized/colon dates like "(Nov 14)" or "Nov 14: 6pm".
+		if strings.EqualFold(seg[loc[2]:loc[3]], "may") &&
+			(loc[0] == 0 || (seg[loc[0]-1] != '(' && seg[loc[0]-1] != '[')) &&
+			loc[1] < len(seg) && (seg[loc[1]] == ')' || seg[loc[1]] == ']' || seg[loc[1]] == ':') {
+			continue
+		}
+		return loc
+	}
+	return nil
+}
+
+func findHHMMIndex(seg string) []int {
+	for _, loc := range hhmmRe.FindAllStringSubmatchIndex(seg, -1) {
+		// Avoid bracketed log timestamps like "[14:05:12]".
+		if loc[0] > 0 && seg[loc[0]-1] == '[' {
+			continue
+		}
+		return loc
+	}
+	return nil
+}
+
+func resolveZone(name string) (*time.Location, bool) {
+	switch name {
+	case "UTC", "GMT":
+		return time.UTC, true
+	case "PST":
+		return time.FixedZone("PST", -8*3600), true
+	case "PDT":
+		return time.FixedZone("PDT", -7*3600), true
+	case "MST":
+		return time.FixedZone("MST", -7*3600), true
+	case "MDT":
+		return time.FixedZone("MDT", -6*3600), true
+	case "CST":
+		return time.FixedZone("CST", -6*3600), true
+	case "CDT":
+		return time.FixedZone("CDT", -5*3600), true
+	case "EST":
+		return time.FixedZone("EST", -5*3600), true
+	case "EDT":
+		return time.FixedZone("EDT", -4*3600), true
+	case "BST":
+		return time.FixedZone("BST", 1*3600), true
+	case "CET":
+		return time.FixedZone("CET", 1*3600), true
+	case "CEST":
+		return time.FixedZone("CEST", 2*3600), true
+	case "IST":
+		return time.FixedZone("IST", 5*3600+30*60), true
+	case "SGT":
+		return time.FixedZone("SGT", 8*3600), true
+	case "HKT":
+		return time.FixedZone("HKT", 8*3600), true
+	case "AWST":
+		return time.FixedZone("AWST", 8*3600), true
+	case "JST":
+		return time.FixedZone("JST", 9*3600), true
+	case "AEST":
+		return time.FixedZone("AEST", 10*3600), true
+	case "AEDT":
+		return time.FixedZone("AEDT", 11*3600), true
+	case "NZST":
+		return time.FixedZone("NZST", 12*3600), true
+	case "NZDT":
+		return time.FixedZone("NZDT", 13*3600), true
+	case "PT":
+		if l, err := time.LoadLocation("America/Los_Angeles"); err == nil {
+			return l, true
+		}
+		return time.FixedZone("PST", -8*3600), true
+	case "MT":
+		if l, err := time.LoadLocation("America/Denver"); err == nil {
+			return l, true
+		}
+		return time.FixedZone("MST", -7*3600), true
+	case "CT":
+		if l, err := time.LoadLocation("America/Chicago"); err == nil {
+			return l, true
+		}
+		return time.FixedZone("CST", -6*3600), true
+	case "ET":
+		if l, err := time.LoadLocation("America/New_York"); err == nil {
+			return l, true
+		}
+		return time.FixedZone("EST", -5*3600), true
+	}
+	if l, err := time.LoadLocation(name); err == nil {
+		return l, true
+	}
+	return nil, false
+}
+
 func parseSegment(seg string, ref time.Time, local *time.Location) (time.Time, bool) {
-	if m := relRe.FindStringSubmatch(seg); m != nil {
+	absPos := firstAbsoluteIndex(seg)
+	if loc := relHMSRe.FindStringSubmatchIndex(seg); loc != nil && loc[0] <= absPos {
+		hh, _ := strconv.Atoi(seg[loc[2]:loc[3]])
+		mm, _ := strconv.Atoi(seg[loc[4]:loc[5]])
+		ss, _ := strconv.Atoi(seg[loc[6]:loc[7]])
+		total := time.Duration(hh)*time.Hour + time.Duration(mm)*time.Minute + time.Duration(ss)*time.Second
+		if total > 0 {
+			return ref.Add(total), true
+		}
+	}
+	if loc := relRe.FindStringSubmatchIndex(seg); loc != nil && loc[0] <= absPos {
 		var total time.Duration
-		for _, p := range relPart.FindAllStringSubmatch(m[1], -1) {
+		for _, p := range relPart.FindAllStringSubmatch(seg[loc[2]:loc[3]], -1) {
 			v, _ := strconv.ParseFloat(p[1], 64)
 			unit := strings.ToLower(p[2])
 			switch {
+			case strings.HasPrefix(unit, "w"):
+				total += time.Duration(v * float64(7*24*time.Hour))
 			case strings.HasPrefix(unit, "d"):
 				total += time.Duration(v * float64(24*time.Hour))
 			case strings.HasPrefix(unit, "h"):
@@ -98,10 +229,7 @@ func parseSegment(seg string, ref time.Time, local *time.Location) (time.Time, b
 		if name == "" {
 			name = m[2]
 		}
-		if name == "GMT" {
-			name = "UTC"
-		}
-		if l, err := time.LoadLocation(name); err == nil {
+		if l, ok := resolveZone(name); ok {
 			loc = l
 		}
 	}
@@ -115,7 +243,7 @@ func parseSegment(seg string, ref time.Time, local *time.Location) (time.Time, b
 		ss, _ := strconv.Atoi(m[6])
 		l := loc
 		if z := m[7]; z != "" {
-			if z == "Z" {
+			if strings.EqualFold(z, "Z") {
 				l = time.UTC
 			} else if off, ok := parseOffset(z); ok {
 				l = time.FixedZone(z, off)
@@ -128,11 +256,11 @@ func parseSegment(seg string, ref time.Time, local *time.Location) (time.Time, b
 	year, month, day := refIn.Date()
 	haveDate := false
 	explicitYear := false
-	if m := mdRe.FindStringSubmatch(seg); m != nil {
-		month = monthOf(m[1])
-		day, _ = strconv.Atoi(m[2])
-		if m[3] != "" {
-			year, _ = strconv.Atoi(m[3])
+	if idx := findMDIndex(seg); idx != nil {
+		month = monthOf(seg[idx[2]:idx[3]])
+		day, _ = strconv.Atoi(seg[idx[4]:idx[5]])
+		if idx[6] >= 0 {
+			year, _ = strconv.Atoi(seg[idx[6]:idx[7]])
 			explicitYear = true
 		}
 		haveDate = true
@@ -181,10 +309,12 @@ func parseSegment(seg string, ref time.Time, local *time.Location) (time.Time, b
 			}
 			haveTime = true
 		}
-	} else if m := hhmmRe.FindStringSubmatch(seg); m != nil {
-		hour, _ = strconv.Atoi(m[1])
-		minute, _ = strconv.Atoi(m[2])
-		second, _ = strconv.Atoi(m[3])
+	} else if idx := findHHMMIndex(seg); idx != nil {
+		hour, _ = strconv.Atoi(seg[idx[2]:idx[3]])
+		minute, _ = strconv.Atoi(seg[idx[4]:idx[5]])
+		if idx[6] >= 0 {
+			second, _ = strconv.Atoi(seg[idx[6]:idx[7]])
+		}
 		haveTime = true
 	}
 	if !haveTime && (!haveDate && dayShift < 0 || todayOnly) {

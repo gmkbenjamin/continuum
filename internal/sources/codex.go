@@ -228,6 +228,12 @@ func codexErr(raw json.RawMessage) (msg, info string) {
 				info = k
 			}
 		}
+		if info == "" && msg == "" && len(m) == 1 {
+			// Externally-tagged enum such as {"server_overloaded": {...}}.
+			for k := range m {
+				info = k
+			}
+		}
 	}
 	return msg, info
 }
@@ -317,7 +323,11 @@ func ParseCodex(r *rules.Rules, path string, lines []Line, state *CodexState, lo
 			}
 			if infoMsg, i2 := codexErr(p.CodexError); i2 != "" || infoMsg != "" {
 				if info == "" {
-					info = i2
+					if i2 != "" {
+						info = i2
+					} else {
+						info = infoMsg
+					}
 				}
 			}
 			if p.Type != "stream_error" {

@@ -2,6 +2,32 @@
 
 All notable changes to Continuum. Versions follow [Semantic Versioning](https://semver.org).
 
+## [0.20.1] - 2026-12-01
+
+### Added
+
+- **`scripts/build-all.sh`.** Single build script that runs cross-platform `go vet`, optional `go test`, builds macOS/Linux/Windows (`amd64` and `arm64`) binaries, updates the `./continuum` symlink, and writes `dist/SHA256SUMS`.
+
+### Fixed
+
+- **Switching between subscription and API credits (Antigravity / Gemini API 429s).**
+  - Antigravity transcript parsing now ignores in-flight SDK retry logs (`API error (attempt N): ...`) instead of raising a false `needs you` alert while the agent is still retrying on its own.
+  - `NeverResume` no longer misclassifies retryable per-minute API 429 boilerplate (`check your plan and billing details` alongside `per minute` / `retryDelay` with non-zero limit) or `"billing period"` wording as a permanent billing stop.
+  - `continued()` now clears `needs_user` jobs once a session produces post-error activity (e.g. after switching between subscription and API credits, adding credits, or signing back in), so `continuum status` no longer stays stuck on `needs you`.
+- **Duplicate `@wrapper` jobs after reopening a session.** Sessions reopened in a new wrapper (such as Antigravity CLI, where hooks report `Location` without a PID) kept a stale `ended: true` flag, preventing `findTwin` from merging the wrapper's screen notice into the session's hook job and dropping its wrapper route. Live hooks with a terminal location or turn start now clear `Ended`, and `reconcileInstances` self-heals stale `Ended` flags on sessions attached to live wrappers.
+- **`continuum cancel` and `resume-now` feedback.** Missing, non-pending, or non-resumable selectors now return a clear error instead of silently spooling a no-op; output prints the resolved session key (e.g. `claude:22359e66` even when given bare `22359e66`), and `continuum cancel` waits briefly for the running daemon to confirm cancellation.
+- **Prevent duplicate or wasted AI turns:**
+  - Partial/timed-out deliveries in `mux.Send`, Ghostty `terminal-app`, `typeViaPTY`, and synchronous native CLI commands now return `ErrUnconfirmed` (and `QueuedWarning` is checked before error handling) so Continuum never falls through to a second route or retries a turn that may already have been sent.
+  - `runDue()` now persists state after each delivered job to eliminate the crash-before-save double-delivery window.
+  - `adoptIfOpen` and `stillOnLimit` reject directory-only process guesses so old closed Codex sessions in a folder are not adopted when another Codex process is open there.
+  - `continued()` now marks out-of-scope (`ignored`) jobs skipped on activity so widening scope later does not resume already-finished sessions.
+  - Early limit lifts (`lifted.go`) enforce model matching when both sides report a model, skip closed/unreachable sessions on harnesses without headless resume commands, and include the short session ID in desktop notifications.
+  - All harnesses (including Claude Code and Codex) inherit common billing, auth, and context-limit `never_resume_patterns`, and `unknown` stop failures no longer blindly retry as transient errors.
+  - `StopFailure` hooks and Antigravity transcript error parsing prefer error metadata over model prose, extract nested `error.message`/`details`, and evaluate `NeverResume` across the full screen tail.
+  - Claude transcripts filter `isSidechain: true` subagents and latch ignored entrypoints across lines; Codex rollout parsing handles string and externally-tagged `codex_error_info`; `HasStrongUIMarker` ignores regex syntax letters; wrapper delivery protects visible screen drafts even when the keystroke buffer reset.
+  - `resettime.Parse` supports common timezone abbreviations (`PST`, `EDT`, `AEST`, etc.), lowercase ISO timestamps, `retry in about ...`, `wait N minutes`, `weeks`, and `HH:MM:SS` countdowns, prefers earlier clock times over trailing relative durations, and avoids false matches on `"may 1)"` lists and `[HH:MM:SS]` log timestamps.
+  - Trimmed the always-loaded Continuum skill description frontmatter to reduce per-conversation prompt overhead.
+
 ## [0.20.0] - 2026-11-30
 
 ### Added

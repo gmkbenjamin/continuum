@@ -86,12 +86,15 @@ func typeViaPTY(r *rules.Rules, h *rules.Harness, argv []string, dir string, env
 	if prompt == "" { // probe only: reached the input box, type nothing
 		return nil
 	}
-	if _, err := c.rw.Write([]byte(prompt)); err != nil {
+	if n, err := c.rw.Write([]byte(prompt)); err != nil {
+		if n > 0 {
+			return fmt.Errorf("%w: partial write: %v", ErrUnconfirmed, err)
+		}
 		return err
 	}
 	time.Sleep(time.Duration(max(r.Defaults.EnterDelayMS, 100)) * time.Millisecond)
 	if _, err := c.rw.Write([]byte("\r")); err != nil {
-		return err
+		return fmt.Errorf("%w: typed the prompt but could not press Enter: %v", ErrUnconfirmed, err)
 	}
 	time.Sleep(attachAfterEnter)
 	return nil

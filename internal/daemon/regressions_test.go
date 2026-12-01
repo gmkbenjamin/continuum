@@ -15,6 +15,7 @@ import (
 	"github.com/continuum-dev/continuum/internal/mux"
 	"github.com/continuum-dev/continuum/internal/proc"
 	"github.com/continuum-dev/continuum/internal/scope"
+	"github.com/continuum-dev/continuum/internal/store"
 )
 
 // `continuum resume-now all` means every pending resume: never a billing stop
@@ -1022,5 +1023,215 @@ func TestScreenOnlyStallStillEndsOnScreenActivity(t *testing.T) {
 	h.d.Handle(core.Event{Harness: "claude", Kind: core.KindActivity, At: h.now.Add(time.Minute), Source: "wrapper", Location: loc})
 	if j := h.d.Jobs["claude@wrapper:w1"]; j == nil || j.State != core.StateSkipped {
 		t.Fatalf("want the screen-only stall dropped, got %+v", j)
+	}
+}
+
+func TestAdoptIfOpenRejectsDirectoryGuess(t *testing.T) {
+	h := setup(t)
+	h.d.LiveFn = func(j *core.Job) *live.State {
+		return &live.State{
+			Checked:      true,
+			Open:         true,
+			Source:       "processes",
+			ProcessMatch: false,
+			Session:      &live.Session{PID: 9999},
+		}
+	}
+	h.d.adoptIfOpen(core.Event{
+		Harness: "codex", Kind: core.KindUsageLimit, SessionID: "old-codex", Cwd: "/work/app",
+		At: h.now.Add(-48 * time.Hour), ResetAt: h.now.Add(-24 * time.Hour), Source: "rollout",
+	})
+	if j := h.d.Jobs["codex:old-codex"]; j != nil {
+		t.Fatalf("directory-only process guess adopted closed Codex session: %+v", j)
+	}
+}
+
+func TestIgnoredJobSkippedOnActivityBeforeScopeExpands(t *testing.T) {
+	h := setup(t)
+	// Start in chosen mode with nothing chosen so the stall becomes ignored.
+	h.d.Scope.Mode = "chosen"
+	if err := h.d.Scope.Save(h.d.Paths); err != nil {
+		t.Fatal(err)
+	}
+	h.d.Handle(core.Event{
+		Harness: "grok", Kind: core.KindUsageLimit, SessionID: "g-ign", Cwd: "/work/app",
+		At: h.now, ResetAt: h.now.Add(5 * time.Minute), Source: "hook:StopFailure",
+	})
+	j := h.d.Jobs["grok:g-ign"]
+	if j == nil || j.State != core.StateIgnored {
+		t.Fatalf("want ignored job, got %+v", j)
+	}
+	// Session continues manually while out of scope.
+	h.d.Handle(core.Event{
+		Harness: "grok", Kind: core.KindActivity, SessionID: "g-ign", Cwd: "/work/app",
+		At: h.now.Add(time.Minute), Source: "hook:Stop",
+	})
+	if j.State != core.StateSkipped {
+		t.Fatalf("activity did not mark ignored job skipped: %+v", j)
+	}
+	// Expanding scope back to all must NOT resurrect the already-continued session.
+	h.d.Scope.Mode = "all"
+	if err := h.d.Scope.Save(h.d.Paths); err != nil {
+		t.Fatal(err)
+	}
+	h.d.applyScope()
+	if j.State != core.StateSkipped {
+		t.Fatalf("applyScope resurrected already-continued ignored job: %+v", j)
+	}
+}
+
+func TestClosedAntigravitySessionNotLiftedEarly(t *testing.T) {
+	h := setup(t)
+	// Closed Antigravity session (SessionEnd) and transcript-only unreachable Antigravity session.
+	h.d.Handle(core.Event{
+		Harness: "antigravity", Kind: core.KindUsageLimit, SessionID: "ag-closed", Cwd: "/work/app",
+		At: h.now, ResetAt: h.now.Add(48 * time.Hour), Source: "hook:Stop", Model: "gemini-4-neon-high",
+	})
+	h.d.Handle(core.Event{
+		Harness: "antigravity", Kind: core.KindSessionEnd, SessionID: "ag-closed", Cwd: "/work/app",
+		At: h.now.Add(time.Second), Source: "hook:SessionEnd",
+	})
+	h.d.Handle(core.Event{
+		Harness: "antigravity", Kind: core.KindUsageLimit, SessionID: "ag-transcript", Cwd: "/work/app",
+		At: h.now, ResetAt: h.now.Add(48 * time.Hour), Source: "transcript",
+		TranscriptPath: filepath.Join(t.TempDir(), "brain", "ag-transcript", ".system_generated", "logs", "transcript.jsonl"),
+		Model:          "gemini-4-neon-high",
+	})
+	// Another Antigravity session answers on the same model.
+	h.d.Handle(core.Event{
+		Harness: "antigravity", Kind: core.KindActivity, SessionID: "ag-live", Cwd: "/work/app",
+		At: h.now.Add(2 * time.Minute), RequestAt: h.now.Add(time.Minute), Source: "transcript",
+		Model: "gemini-4-neon-high",
+	})
+	for _, key := range []string{"antigravity:ag-closed", "antigravity:ag-transcript"} {
+		if j := h.d.Jobs[key]; j == nil || !j.LiftedAt.IsZero() {
+			t.Fatalf("%s should not be lifted when closed/unreachable: %+v", key, j)
+		}
+	}
+}
+
+func TestReopenedHookSessionClearsEndedAndMergesWrapperTwin(t *testing.T) {
+	h := setup(t)
+	wOld := &core.Location{Kind: "wrapper", Target: "w-old"}
+	wNew := &core.Location{Kind: "wrapper", Target: "w-new"}
+
+	// Session runs in w-old and then its wrapper closes, marking Ended=true.
+	h.d.Handle(core.Event{
+		Harness: "antigravity", Kind: core.KindActivity, SessionID: "ag-reopen", Cwd: "/work/app",
+		At: h.now, Source: "hook:PreInvocation", TurnStart: true, Location: wOld,
+	})
+	h.d.cleanupDeadWrapper("w-old", 0, h.now.Add(time.Minute))
+	if s := h.d.Sessions["antigravity:ag-reopen"]; s == nil || !s.Ended {
+		t.Fatalf("expected ended session after wrapper closed, got %+v", s)
+	}
+
+	// User reopens the same session in w-new (Antigravity hooks report Location with PID=0).
+	t2 := h.now.Add(10 * time.Minute)
+	h.d.Handle(core.Event{
+		Harness: "antigravity", Kind: core.KindUsageLimit, SessionID: "ag-reopen", Cwd: "/work/app",
+		At: t2, ResetAt: t2.Add(4 * time.Hour), Source: "hook:Stop", Location: wNew,
+		Message: "Individual quota reached. Resets in 4h.",
+	})
+	if s := h.d.Sessions["antigravity:ag-reopen"]; s == nil || s.Ended {
+		t.Fatalf("live hook in new wrapper must clear Ended, got %+v", s)
+	}
+	// Wrapper reports the same screen notice seconds later: must merge into antigravity:ag-reopen.
+	h.d.Handle(core.Event{
+		Harness: "antigravity", Kind: core.KindUsageLimit, Cwd: "/work/app",
+		At: t2.Add(2 * time.Second), ResetAt: t2.Add(4 * time.Hour), Source: "wrapper", Location: wNew,
+		Message: "Individual quota reached. Resets in 4h.", Hit: "quota reached",
+	})
+	if dup := h.d.Jobs["antigravity@wrapper:w-new"]; dup != nil {
+		t.Fatalf("duplicate wrapper job created alongside reopened session: %+v", dup)
+	}
+	j := h.d.Jobs["antigravity:ag-reopen"]
+	if j == nil || j.Location == nil || j.Location.Target != "w-new" {
+		t.Fatalf("merged job missing new wrapper location: %+v", j)
+	}
+}
+
+func TestNeedsUserClearsWhenSessionContinuesAfterPlanSwitch(t *testing.T) {
+	h := setup(t)
+	h.d.Handle(core.Event{
+		Harness: "antigravity", Kind: core.KindNeverResume, SessionID: "ag-switch", Cwd: "/work/app",
+		At: h.now, Source: "transcript", Message: "billing error: quota exhausted",
+	})
+	j := h.d.Jobs["antigravity:ag-switch"]
+	if j == nil || j.State != core.StateNeedsUser {
+		t.Fatalf("expected needs_user, got %+v", j)
+	}
+	// User switches from subscription <-> API credits and session answers normally.
+	h.d.Handle(core.Event{
+		Harness: "antigravity", Kind: core.KindActivity, SessionID: "ag-switch", Cwd: "/work/app",
+		At: h.now.Add(10 * time.Second), Source: "transcript",
+	})
+	if j.State != core.StateSkipped {
+		t.Fatalf("expected needs_user cleared to skipped on post-error activity, got %+v", j)
+	}
+}
+
+func TestReconcileInstancesDoesNotUnendReplacedSession(t *testing.T) {
+	h := setup(t)
+	liveWrapper(t, h, "w-shared")
+	meta := fmt.Sprintf(`{"id":"w-shared","harness":"claude","cwd":"/work/app","pid":%d}`, os.Getpid())
+	if err := os.WriteFile(filepath.Join(h.d.Paths.Wrappers, "w-shared", "meta.json"), []byte(meta), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.d.reconcileInstances()
+	if h.d.Instances["w-shared"] == nil {
+		t.Fatalf("expected live wrapper w-shared to be tracked")
+	}
+	// S1 ran in w-shared and ended when user switched to S2 in the same wrapper.
+	h.d.Instances["w-shared"].ActiveSessionID = "s2"
+	h.d.Sessions["claude:s1"] = &store.Session{
+		Harness: "claude", SessionID: "s1", Cwd: "/work/app",
+		Location: &core.Location{Kind: "wrapper", Target: "w-shared"},
+		Ended:    true, EndedAt: h.now,
+	}
+	h.d.reconcileInstances()
+	if !h.d.Sessions["claude:s1"].Ended {
+		t.Fatalf("reconcileInstances wrongly un-ended replaced session s1 on wrapper now hosting s2")
+	}
+	// When the live wrapper still hosts s1, stale Ended self-heals to false.
+	h.d.Instances["w-shared"].ActiveSessionID = "s1"
+	h.d.reconcileInstances()
+	if h.d.Sessions["claude:s1"].Ended {
+		t.Fatalf("reconcileInstances did not self-heal stale Ended for active session s1")
+	}
+}
+
+func TestNotifyOmitsDashWhenNoSessionIDAndContinuedRespectsDeliveringAt(t *testing.T) {
+	h := setup(t)
+	on := true
+	h.d.Config.Notify = &on
+	var titles []string
+	h.d.NotifyFn = func(title, _ string) { titles = append(titles, title) }
+	h.d.notify(&core.Job{Harness: "gemini", Cwd: "/work/myproj"}, "Paused", "soon")
+	if len(titles) != 1 || strings.HasSuffix(titles[0], "· -") {
+		t.Fatalf("unexpected notification title for empty SessionID: %q", titles)
+	}
+
+	// Job marked needs_user on unconfirmed delivery (DeliveringAt set, DeliveredAt zero):
+	// delayed activity before DeliveringAt must NOT clear needs_user.
+	j := &core.Job{
+		Key: "claude:u1", Harness: "claude", SessionID: "u1",
+		LimitAt: h.now, DeliveringAt: h.now.Add(5 * time.Minute),
+		State: core.StateNeedsUser, ManualResumeOnly: true,
+	}
+	h.d.Jobs[j.Key] = j
+	h.d.continued(core.Event{
+		Harness: "claude", Kind: core.KindActivity, SessionID: "u1",
+		At: h.now.Add(2 * time.Minute), Source: "transcript",
+	}, nil)
+	if j.State != core.StateNeedsUser {
+		t.Fatalf("pre-DeliveringAt activity prematurely cleared needs_user: %+v", j)
+	}
+	// Activity strictly after DeliveringAt clears it.
+	h.d.continued(core.Event{
+		Harness: "claude", Kind: core.KindActivity, SessionID: "u1",
+		At: h.now.Add(6 * time.Minute), Source: "transcript",
+	}, nil)
+	if j.State != core.StateSkipped {
+		t.Fatalf("post-DeliveringAt activity should clear needs_user: %+v", j)
 	}
 }

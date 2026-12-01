@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/continuum-dev/continuum/internal/core"
+	"github.com/continuum-dev/continuum/internal/deliver"
+	"github.com/continuum-dev/continuum/internal/live"
 	"github.com/continuum-dev/continuum/internal/store"
 )
 
@@ -154,7 +156,7 @@ func liftedFor(j *core.Job, ev core.Event) (string, bool) {
 		if j.LimitID != "" && ev.LimitID != "" && j.LimitID != ev.LimitID {
 			return "", false // another of the account's limits
 		}
-		if (ev.Answered || DriverFor(ev.Harness).ModelSpecificLimits()) && j.Model != "" && ev.Model != "" && !strings.EqualFold(j.Model, ev.Model) {
+		if j.Model != "" && ev.Model != "" && !strings.EqualFold(j.Model, ev.Model) {
 			// An answer from another model (Cursor's Auto, or Antigravity
 			// switching from Claude to Gemini) says nothing about this one.
 			return "", false
@@ -186,8 +188,46 @@ func (d *Daemon) limitLifted(ev core.Event) {
 			d.debugf("%s: %s, but an early resume of this limit hit it again; waiting for the reset", j.Key, why)
 			continue
 		}
+		if d.unreachableForLift(j) {
+			d.debugf("%s: %s, but the session is closed/unreachable and cannot be resumed closed; leaving it", j.Key, why)
+			continue
+		}
 		d.lift(j, ev.At, why, false)
 	}
+}
+
+// unreachableForLift reports whether j is already closed (or a transcript-only
+// session with no live terminal/wrapper) on a harness that has no headless
+// resume command. Pulling such a job forward would only fail and emit a
+// misleading notification.
+func (d *Daemon) unreachableForLift(j *core.Job) bool {
+	if j == nil || d.resumesClosed(j.Harness) || DriverFor(j.Harness).ManagesOwnLifecycle(j) {
+		return false
+	}
+	if j.Location != nil && j.Location.Kind == "wrapper" && deliver.WrapperAlive(d.Paths, j.Location.Target) {
+		return false
+	}
+	if j.SessionID != "" {
+		if _, ok := d.boundWrapper(j.Harness, j.SessionID); ok {
+			return false
+		}
+	}
+	sess := d.Sessions[store.SessionKey(j.Harness, j.SessionID)]
+	var st *live.State
+	if j.SessionID != "" && d.LiveFn != nil {
+		st = d.adjustLive(j, d.LiveFn(j))
+	}
+	if st != nil && st.Checked && !st.Open {
+		return true
+	}
+	if sess != nil && sess.Ended {
+		return true
+	}
+	open := st != nil && st.Open && (!directoryGuess(st) || d.sameSessionProcess(j, st))
+	if j.TranscriptPath != "" && j.Location == nil && j.PID == 0 && !open {
+		return true
+	}
+	return false
 }
 
 // liftFailed: an early resume of j's limit (on the same account) hit it
@@ -211,7 +251,7 @@ func (d *Daemon) liftFailed(j *core.Job) bool {
 // liftIfAnswered: a new stall whose account was already seen answering a
 // request sent after it (read before the stall itself) is lifted already.
 func (d *Daemon) liftIfAnswered(j *core.Job) {
-	if d.liftFailed(j) {
+	if d.liftFailed(j) || d.unreachableForLift(j) {
 		return
 	}
 	var best *core.Event

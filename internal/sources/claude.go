@@ -32,8 +32,9 @@ type claudeLine struct {
 			FallbackCredit json.RawMessage `json:"fallback_credit"`
 		} `json:"usage"`
 	} `json:"message"`
-	IsMeta     bool   `json:"isMeta"`
-	Entrypoint string `json:"entrypoint"` // cli, claude-desktop, sdk-*, ...
+	IsMeta      bool   `json:"isMeta"`
+	IsSidechain *bool  `json:"isSidechain"`
+	Entrypoint  string `json:"entrypoint"` // cli, claude-desktop, sdk-*, ...
 	// UsageLimitNote marks a note Claude Code adds to a turn about the usage
 	// limit; "wrap_up" means the limit was reached and the turn is finishing
 	// on a short grace allowance.
@@ -50,10 +51,16 @@ type ClaudeState struct {
 	// latest prompt or tool result), so its answer says the account could
 	// use the model from then on.
 	RequestAt time.Time `json:"request_at,omitzero"`
+	// Sidechain latches when a transcript belongs to a subagent/sidechain.
+	Sidechain bool `json:"sidechain,omitempty"`
+	// IgnoredEntrypoint latches when a transcript started from print/SDK/MCP mode.
+	IgnoredEntrypoint bool `json:"ignored_entrypoint,omitempty"`
 }
 
 // Keep reports whether there is anything to carry to the next scan.
-func (st *ClaudeState) Keep() bool { return st.WrapUp != "" || !st.RequestAt.IsZero() }
+func (st *ClaudeState) Keep() bool {
+	return st.WrapUp != "" || !st.RequestAt.IsZero() || st.Sidechain || st.IgnoredEntrypoint
+}
 
 // planAnswer: an assistant line the model wrote, on the plan's own limits.
 // Claude Code's own lines ("<synthetic>": errors, "No response requested")
@@ -223,8 +230,14 @@ func ParseClaudeState(r *rules.Rules, path string, lines []Line, st *ClaudeState
 			text = ContentText(cl.Content)
 		}
 
-		if h.IgnoredEntrypoint(cl.Entrypoint) {
-			continue // print mode or an SDK script: nobody types into it
+		if cl.IsSidechain != nil {
+			st.Sidechain = *cl.IsSidechain
+		}
+		if cl.Entrypoint != "" {
+			st.IgnoredEntrypoint = h.IgnoredEntrypoint(cl.Entrypoint)
+		}
+		if st.Sidechain || st.IgnoredEntrypoint {
+			continue // subagent, print mode, or an SDK script: nobody types into it
 		}
 		if cl.Type == "assistant" {
 			// The request in flight is answered (or failed) by this line.

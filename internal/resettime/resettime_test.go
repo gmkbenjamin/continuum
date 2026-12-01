@@ -129,9 +129,39 @@ func TestParseEdgeCases(t *testing.T) {
 		"Resets 0am",
 		"Resets 13pm",
 		"Resets at 11-31 09:25:00 UTC",
+		"Your quota will reset soon. You may 1) wait or 2) upgrade",
+		"Try again later [14:05:12]",
 	} {
 		if got, ok := Parse(bad, ref, syd); ok {
 			t.Errorf("Parse(%q) = (%v, true), want ok=false", bad, got)
 		}
+	}
+
+	pst := time.FixedZone("PST", -8*3600)
+	extra := []struct {
+		name string
+		text string
+		want time.Time
+	}{
+		{"pst abbreviation", "Limit resets 10pm (PST)", time.Date(2026, 11, 10, 22, 0, 0, 0, pst)},
+		{"lowercase iso", "resets at 2026-11-11t03:00:00z", time.Date(2026, 11, 11, 3, 0, 0, 0, time.UTC)},
+		{"retry in about", "Rate limited. Retry in about 2 hours.", ref.Add(2 * time.Hour)},
+		{"wait minutes", "Limit reached. Wait 30 minutes.", ref.Add(30 * time.Minute)},
+		{"relative weeks", "Quota exhausted. Resets in 1 week.", ref.Add(7 * 24 * time.Hour)},
+		{"countdown hms", "Limit reached. Resets in 02:30:00.", ref.Add(2*time.Hour + 30*time.Minute)},
+		{"clock before later relative", "Resets at 5:00 PM. You used 500k tokens in 2m.", time.Date(2026, 11, 11, 17, 0, 0, 0, syd)},
+		{"parenthesized month day", "Your limit resets (Nov 14, 6pm)", time.Date(2026, 11, 14, 18, 0, 0, 0, syd)},
+		{"colon month day", "Resets Nov 14: 6pm", time.Date(2026, 11, 14, 18, 0, 0, 0, syd)},
+		{"compact wait 30m", "Limit reached. Wait 30m.", ref.Add(30 * time.Minute)},
+		{"after clock hhmmss", "Try again after 14:30:00 UTC", time.Date(2026, 11, 11, 14, 30, 0, 0, time.UTC)},
+		{"today in 2 hours", "Quota resets today in 2 hours.", ref.Add(2 * time.Hour)},
+	}
+	for _, c := range extra {
+		t.Run(c.name, func(t *testing.T) {
+			got, ok := Parse(c.text, ref, syd)
+			if !ok || !got.Equal(c.want) {
+				t.Fatalf("Parse(%q) = (%v, %v), want %v", c.text, got, ok, c.want)
+			}
+		})
 	}
 }

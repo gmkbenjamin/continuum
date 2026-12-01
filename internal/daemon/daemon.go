@@ -322,11 +322,11 @@ func (d *Daemon) Tick() {
 			d.debugf("waiting: nothing scheduled")
 		}
 	}
-	d.runDue()
+	savedDue := d.runDue()
 	d.prune()
 	d.keepAwake()
 	d.saveCompat()
-	wasDirty := d.dirty
+	wasDirty := d.dirty || savedDue
 	if d.dirty {
 		d.save()
 	}
@@ -464,6 +464,9 @@ func (d *Daemon) notify(j *core.Job, title, body string) {
 	t := "Continuum · " + name
 	if where != "" {
 		t += " · " + where
+	}
+	if j.SessionID != "" {
+		t += " · " + short(j.SessionID)
 	}
 	d.NotifyFn(t, title+": "+body)
 }

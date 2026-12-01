@@ -21,7 +21,12 @@ import (
 // before ev: the session did something since. only, when set, picks which.
 func (d *Daemon) continued(ev core.Event, only func(*core.Job) bool) {
 	for _, j := range d.Jobs {
-		if j.State != core.StatePending || !ev.At.After(j.LimitAt.Add(time.Second)) {
+		if (j.State != core.StatePending && j.State != core.StateIgnored && j.State != core.StateNeedsUser) || !ev.At.After(j.LimitAt.Add(time.Second)) {
+			continue
+		}
+		if j.State == core.StateNeedsUser &&
+			((!j.DeliveredAt.IsZero() && !ev.At.After(j.DeliveredAt.Add(time.Second))) ||
+				(!j.DeliveringAt.IsZero() && !ev.At.After(j.DeliveringAt.Add(time.Second)))) {
 			continue
 		}
 		if ev.SessionID != "" && j.SessionID != "" {
@@ -189,8 +194,9 @@ func (d *Daemon) touchSession(ev core.Event, copyQuit bool) *store.Session {
 	switch {
 	case ev.Kind == core.KindSessionEnd:
 		s.Ended, s.EndedAt = true, ev.At
-	case ev.Kind == core.KindSessionStart, ev.PID > 0:
-		// A start, or anything its process reports: it runs.
+	case ev.Kind == core.KindSessionStart, ev.PID > 0,
+		strings.HasPrefix(ev.Source, "hook:") && (ev.TurnStart || (ev.Location != nil && ev.Location.Kind != "")):
+		// A start, or a live hook/process reporting an open terminal or new turn: it runs.
 		s.Ended = false
 	}
 	if ev.At.After(s.LastSeen) {

@@ -185,6 +185,10 @@ func get(r *rules.Rules, loc *core.Location) (*rules.Multiplexer, error) {
 	return m, nil
 }
 
+// ErrUnconfirmed means text may already have been typed into the pane, so
+// callers must not fall through to another route or retry automatically.
+var ErrUnconfirmed = errors.New("delivery may have been sent")
+
 // Send types text into the pane and presses Enter.
 func Send(r *rules.Rules, loc *core.Location, text string, enterDelay time.Duration) error {
 	m, err := get(r, loc)
@@ -202,12 +206,15 @@ func Send(r *rules.Rules, loc *core.Location, text string, enterDelay time.Durat
 	v := vars(loc, text)
 	stdin, _ := fill(m.SendTextStdin, v)
 	if _, err := Runner(cmdTimeout, stdin, Expand(m.SendText, v)...); err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "timed out") {
+			return fmt.Errorf("%w: %s send text: %v", ErrUnconfirmed, m.Name, err)
+		}
 		return fmt.Errorf("%s send text: %w", m.Name, err)
 	}
 	time.Sleep(enterDelay)
 	stdin, _ = fill(m.SendEnterStdin, v)
 	if _, err := Runner(cmdTimeout, stdin, Expand(m.SendEnter, v)...); err != nil {
-		return fmt.Errorf("%s send enter: %w", m.Name, err)
+		return fmt.Errorf("%w: %s send enter: %v", ErrUnconfirmed, m.Name, err)
 	}
 	return nil
 }

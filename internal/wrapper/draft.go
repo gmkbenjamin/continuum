@@ -25,6 +25,7 @@ type draftBuffer struct {
 	replyESC  bool
 	pasteCR   bool
 	userInput bool
+	hadInput  bool // true if user typed since the last resume delivery
 }
 
 var (
@@ -183,7 +184,11 @@ func (d *draftBuffer) Feed(p []byte) (submitted bool) {
 		}
 		if b != 0x1b {
 			d.userInput = true
+			d.hadInput = true
 		}
+	}
+	if d.userInput {
+		d.hadInput = true
 	}
 	return submitted
 }

@@ -1,6 +1,7 @@
 package mux
 
 import (
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -131,5 +132,35 @@ func TestListReadsTheServerSocket(t *testing.T) {
 	}
 	if got := panes[1].Location.String(); got != "tmux:%2@/tmp/tmux-501/default" || panes[1].Command != "node" {
 		t.Errorf("pane 2 (no socket printed): %s %q", got, panes[1].Command)
+	}
+}
+
+func TestSendReturnsUnconfirmedAfterPartialSend(t *testing.T) {
+	r, err := rules.Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	orig := Runner
+	t.Cleanup(func() { Runner = orig })
+
+	calls := 0
+	Runner = func(_ time.Duration, _ string, _ ...string) (string, error) {
+		calls++
+		if calls == 2 {
+			return "", errors.New("send-keys failed")
+		}
+		return "", nil
+	}
+	err = Send(r, &core.Location{Kind: "tmux", Target: "%1"}, "Continue.", time.Millisecond)
+	if !errors.Is(err, ErrUnconfirmed) {
+		t.Fatalf("SendEnter failure = %v, want ErrUnconfirmed", err)
+	}
+
+	Runner = func(_ time.Duration, _ string, _ ...string) (string, error) {
+		return "", errors.New("timed out")
+	}
+	err = Send(r, &core.Location{Kind: "tmux", Target: "%1"}, "Continue.", time.Millisecond)
+	if !errors.Is(err, ErrUnconfirmed) {
+		t.Fatalf("SendText timeout = %v, want ErrUnconfirmed", err)
 	}
 }

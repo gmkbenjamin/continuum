@@ -252,6 +252,9 @@ func viaMultiplexer(o Options, h *rules.Harness, job *core.Job) (Result, error) 
 	}
 	delay := time.Duration(o.Rules.Defaults.EnterDelayMS) * time.Millisecond
 	if err := mux.Send(o.Rules, loc, o.Prompt, delay); err != nil {
+		if errors.Is(err, mux.ErrUnconfirmed) {
+			return Result{}, fmt.Errorf("%w: %v", ErrUnconfirmed, err)
+		}
 		return Result{}, err
 	}
 	return Result{Via: loc.Kind, Detail: "typed into " + loc.String()}, nil
@@ -562,6 +565,9 @@ func viaNative(o Options, h *rules.Harness, job *core.Job) (Result, error) {
 		env := CleanEnv(os.Environ())
 		if nc.PTY {
 			if err := typeViaPTY(o.Rules, h, argv, dir, env, o.Prompt); err != nil {
+				if errors.Is(err, ErrUnconfirmed) {
+					return Result{}, err
+				}
 				reasons = append(reasons, nc.Name+": "+err.Error())
 				continue
 			}
@@ -584,12 +590,15 @@ func viaNative(o Options, h *rules.Harness, job *core.Job) (Result, error) {
 			return Result{Via: nc.Name, Detail: fmt.Sprintf("started %s (pid %d), output in %s", filepath.Base(bin), pid, logPath)}, nil
 		}
 		out, err := runIn(dir, env, 90*time.Second, argv)
-		if err != nil {
-			reasons = append(reasons, nc.Name+": "+err.Error())
-			continue
-		}
 		if nc.QueuedWarning != "" && strings.Contains(out, nc.QueuedWarning) {
 			return Result{}, ErrQueued
+		}
+		if err != nil {
+			if errors.Is(err, context.DeadlineExceeded) {
+				return Result{}, fmt.Errorf("%w: %s: %v", ErrUnconfirmed, nc.Name, err)
+			}
+			reasons = append(reasons, nc.Name+": "+err.Error())
+			continue
 		}
 		return Result{Via: nc.Name, Detail: strings.TrimSpace(firstLine(out))}, nil
 	}

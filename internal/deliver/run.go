@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os/exec"
 	"strings"
 	"time"
@@ -20,7 +21,7 @@ func runIn(dir string, env []string, timeout time.Duration, argv []string) (stri
 	cmd.Stderr = &out
 	err := cmd.Run()
 	if ctx.Err() == context.DeadlineExceeded {
-		return out.String(), errors.New("timed out")
+		return out.String(), fmt.Errorf("timed out: %w", context.DeadlineExceeded)
 	}
 	if err != nil {
 		msg := strings.TrimSpace(out.String())

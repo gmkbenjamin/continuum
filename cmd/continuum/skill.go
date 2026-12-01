@@ -23,7 +23,7 @@ const skillMarker = "continuum-skill: 1"
 
 const skillHead = `---
 name: continuum
-description: Check or control Continuum, which continues this coding session by itself after a usage limit resets or a temporary API error passes. Use when the user asks whether or when this session will be resumed, wants to stop or allow auto-resume, wants to change the message typed when it resumes, or wants to start, stop or turn off Continuum.
+description: Check or control Continuum auto-resume after usage limits or API errors (status, pause/allow, custom resume message, start/stop).
 metadata:
   ` + skillMarker + `
 ---

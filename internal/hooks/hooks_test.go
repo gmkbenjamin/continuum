@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/continuum-dev/continuum/internal/core"
+	"github.com/continuum-dev/continuum/internal/proc"
 	"github.com/continuum-dev/continuum/internal/rules"
 )
 
@@ -505,5 +506,51 @@ func TestHookStartsNoProgram(t *testing.T) {
 				t.Fatalf("%s %s: the hook ran ps", h, ev)
 			}
 		}
+	}
+}
+
+func TestStopFailurePrefersErrorDetailsOverAssistantProse(t *testing.T) {
+	r := loadRules(t)
+	ev, ok := BuildEvent(r, "claude", Input{
+		HookEventName:        "StopFailure",
+		SessionID:            "s1",
+		Error:                []byte(`"invalid_request"`),
+		ErrorDetails:         "invalid_request: malformed tool schema",
+		LastAssistantMessage: "Testing usage limit reached handling in docs.",
+	}, nil, time.Now())
+	if !ok || ev.Kind != core.KindTurnFailed {
+		t.Fatalf("got ok=%v kind=%q, want turn_failed (must not match prose in LastAssistantMessage)", ok, ev.Kind)
+	}
+	// Prose mentioning billing/auth must NOT hijack NeverResume when ErrorDetails
+	// carries a real rate limit.
+	ev2, ok2 := BuildEvent(r, "claude", Input{
+		HookEventName:        "StopFailure",
+		SessionID:            "s2",
+		Error:                []byte(`"rate_limit"`),
+		ErrorDetails:         "You've hit your usage limit · resets 5pm",
+		LastAssistantMessage: "We handle billing_error and invalid api key in tests.",
+	}, nil, time.Now())
+	if !ok2 || ev2.Kind != core.KindUsageLimit {
+		t.Fatalf("got ok=%v kind=%q, want usage_limit (prose must not trigger NeverResume)", ok2, ev2.Kind)
+	}
+}
+
+func TestInteractiveNonInterpreterScriptFlagNotStripped(t *testing.T) {
+	r := loadRules(t)
+	origArgs := ProcArgs
+	t.Cleanup(func() { ProcArgs = origArgs })
+	tree := map[int]proc.Node{10: {PPID: 1, Name: "gemini"}}
+	ProcArgs = func(int) []string { return []string{"gemini", "-p", "./foo.js"} }
+	if interactive(r, "gemini", tree, 10) {
+		t.Fatalf("gemini -p ./foo.js must be treated as non-interactive")
+	}
+	treeNode := map[int]proc.Node{20: {PPID: 1, Name: "node"}}
+	ProcArgs = func(int) []string { return []string{"node", "--no-warnings", "/opt/gemini-cli/index.js", "-p", "hi"} }
+	if interactive(r, "gemini", treeNode, 20) {
+		t.Fatalf("node --no-warnings index.js -p hi must be treated as non-interactive")
+	}
+	ProcArgs = func(int) []string { return []string{"node", "--no-warnings", "/opt/gemini-cli/index.js"} }
+	if !interactive(r, "gemini", treeNode, 20) {
+		t.Fatalf("node --no-warnings index.js must be treated as interactive")
 	}
 }

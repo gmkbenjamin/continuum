@@ -1,6 +1,7 @@
 package deliver
 
 import (
+	"errors"
 	"os"
 	"strconv"
 	"strings"
@@ -84,5 +85,30 @@ func TestGhosttyRefusals(t *testing.T) {
 				t.Errorf("%s: sent text", name)
 			}
 		}
+	}
+}
+
+func TestGhosttyEnterFailureReturnsUnconfirmed(t *testing.T) {
+	me := os.Getpid()
+	oldRun, oldProcs, oldTTY := termRun, termProcs, termTTY
+	t.Cleanup(func() { termRun, termProcs, termTTY = oldRun, oldProcs, oldTTY })
+	termProcs = func() ([]proc.Process, error) {
+		return []proc.Process{{PID: 50, Line: "/Applications/Ghostty.app/Contents/MacOS/ghostty"}}, nil
+	}
+	termTTY = func(int) string { return "/dev/ttys042" }
+	termRun = func(argv []string) (string, error) {
+		s := strings.Join(argv, " ")
+		if strings.Contains(s, "repeat with t in terminals") {
+			return "TERM-7\t" + strconv.Itoa(me) + "\n", nil
+		}
+		if strings.Contains(s, `send key "enter"`) {
+			return "", errors.New("apple event failed")
+		}
+		return "", nil
+	}
+	st := &live.State{Checked: true, Open: true, Source: "command", Session: &live.Session{SessionID: "s1", PID: me, Status: "idle"}}
+	_, err := Deliver(ghosttyOpts(t, st), &core.Job{Harness: "claude", SessionID: "s1"})
+	if !errors.Is(err, ErrUnconfirmed) {
+		t.Fatalf("SendEnter failure = %v, want ErrUnconfirmed", err)
 	}
 }

@@ -227,3 +227,66 @@ func TestBlockingDialogAcrossLines(t *testing.T) {
 		t.Errorf("a reply answering yes and no: false dialog %q", d)
 	}
 }
+
+func TestTokenSafetyRuleGuards(t *testing.T) {
+	r := load(t)
+	// Claude and Codex must inherit common billing/auth/context-limit exclusions.
+	for _, name := range []string{"claude", "codex"} {
+		h := r.Harness(name)
+		for _, msg := range []string{
+			"Error: insufficient_quota",
+			"billing_hard_limit_reached",
+			"401 Unauthorized",
+			"invalid api key",
+			"maximum context length exceeded",
+			"disk quota exceeded",
+		} {
+			if !h.NeverResume(msg) {
+				t.Errorf("%s.NeverResume(%q) = false, want true", name, msg)
+			}
+		}
+	}
+	// Unknown stop_failure errors must not blindly retry as transient.
+	for _, name := range []string{"claude", "grok", "muse"} {
+		if k := r.Harness(name).StopFailureKinds["unknown"]; k != "" {
+			t.Errorf("%s StopFailureKinds[unknown] = %q, want empty", name, k)
+		}
+	}
+	// Regex inline flags/escapes must not make a bare ">" count as a strong UI marker.
+	if r.Harness("kiro").HasStrongUIMarker("> ") {
+		t.Errorf("kiro bare '>' prompt counted as strong UI marker")
+	}
+	// Gemini API per-minute 429 boilerplate ("check your plan and billing details")
+	// and "billing period" phrases are rate limits, not billing lockouts.
+	ag := r.Harness("antigravity")
+	perMin429 := "Error 429, Message: You exceeded your current quota, please check your plan and billing details. Generate content input tokens per minute limit exceeded on Tier 1. Please retry in 10.4s. retryDelay:10s"
+	if ag.NeverResume(perMin429) {
+		t.Errorf("per-minute API 429 with retryDelay falsely flagged NeverResume")
+	}
+	if r.Harness("cursor").NeverResume("You've hit your usage limit for this billing period") {
+		t.Errorf("billing period phrase falsely flagged NeverResume")
+	}
+	// Zero-limit billing error (no paid tier / limit: 0) must still flag NeverResume.
+	zeroLimit := "Error 429, Message: You exceeded your current quota, please check your plan and billing details. limit: 0, retryDelay:10s"
+	if !ag.NeverResume(zeroLimit) {
+		t.Errorf("zero-limit billing error must flag NeverResume")
+	}
+	zeroJSON := `{"message":"You exceeded your current quota, please check your plan and billing details.","quotaValue":"0","retryDelay":"10s"}`
+	if !ag.NeverResume(zeroJSON) {
+		t.Errorf("JSON zero-quota billing error must flag NeverResume")
+	}
+	// JSON-quoted retryDelay with non-zero limit and spend-based billing history
+	// rate limits must NOT be flagged NeverResume, nor should repo paths named "billing".
+	jsonPerMin := `{"message":"You exceeded your current quota, please check your plan and billing details.","quotaValue":"2000000","retryDelay":"10.4s"}`
+	if ag.NeverResume(jsonPerMin) {
+		t.Errorf("JSON per-minute 429 with non-zero quotaValue falsely flagged NeverResume")
+	}
+	spendRate := "Error 429, Message: You exceeded your spend-based rate limit. Your spending rate has exceeded the allowed limit for your account's billing history and tier. Please reduce the rate of your requests or wait before retrying."
+	if ag.NeverResume(spendRate) {
+		t.Errorf("spend-based rate limit mentioning billing history falsely flagged NeverResume")
+	}
+	repoPath := "~/projects/billing\nYou've hit your usage limit · resets 5pm"
+	if r.Harness("claude").NeverResume(repoPath) {
+		t.Errorf("terminal path ~/projects/billing falsely flagged NeverResume")
+	}
+}

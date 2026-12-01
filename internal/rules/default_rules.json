@@ -30,13 +30,17 @@
       "(?i)insufficient[_ ](?:quota|credits?|balance|funds)",
       "(?i)credit\\s+balance\\s+is\\s+too\\s+low",
       "(?i)(?:spend(?:ing)?|budget)\\s+(?:limit|cap)",
-      "(?i)billing",
+      "(?i)billing[_\\s-]+(?:error|hard[_\\s-]+limit|issue|problem|disabled|suspended|inactive|required|not[_\\s-]+enabled|account|details|settings)",
+      "(?i)(?:check|enable|update|verify|fix)\\s+(?:your\\s+)?(?:plan\\s+and\\s+)?billing",
       "(?i)payment\\s+required",
       "(?i)add\\s+(?:funds|credits|a\\s+payment)",
       "(?i)upgrade\\s+your\\s+plan\\s+to\\s+continue",
       "(?i)(?:invalid|expired|missing)\\s+api[\\s_-]?key",
       "(?i)please\\s+(?:log\\s*in|sign\\s*in|re-?authenticate)",
-      "(?i)\\b401\\b.{0,30}unauthori[sz]ed"
+      "(?i)\\b401\\b.{0,30}unauthori[sz]ed",
+      "(?i)context\\s+(?:length|window)\\s+(?:exceeded|limit)",
+      "(?i)maximum\\s+context\\s+length",
+      "(?i)disk\\s+quota\\s+exceeded"
     ],
     "interpreters": ["node", "nodejs", "bun", "deno", "python", "pypy", "ruby", "java", "uv", "npx", "bunx"],
     "blocking_patterns": [
@@ -88,8 +92,7 @@
       "stop_failure_kinds": {
         "rate_limit": "usage_limit",
         "overloaded": "transient",
-        "server_error": "transient",
-        "unknown": "transient"
+        "server_error": "transient"
       },
       "patterns": [
         {"kind": "usage_limit", "regex": "(?i)you[’']?ve\\s+hit\\s+your\\s+(?:(?:[a-z0-9 -]|\\d\\.\\d){0,30}\\s+)?limit"},
@@ -163,7 +166,7 @@
       "patterns": [{"kind": "usage_limit", "regex": "(?i)quota\\s+exceeded\\s+for\\s+quota\\s+metric"}, {"kind": "usage_limit", "regex": "(?i)reached\\s+your\\s+daily\\s+(?:\\S+\\s+)?(?:request\\s+)?(?:limit|quota)"}, {"kind": "usage_limit", "regex": "(?i)usage\\s+limit\\s+reached\\s+for"}],
       "never_resume_patterns": [],
       "ui_markers": ["(?i)type\\s+your\\s+message", "(?i)esc\\s+to\\s+cancel", "(?i)context\\s+left", "(?i)gemini-\\d"],
-      "wrap": {"passthrough_flags": ["-V", "-h", "-p", "-v", "--help", "--prompt", "--version", "--list-sessions", "--delete-session"], "passthrough_subcommands": ["mcp", "extensions", "hooks"]},
+      "wrap": {"passthrough_flags": ["-V", "-h", "-o", "-p", "-v", "--help", "--output-format", "--prompt", "--version", "--list-sessions", "--delete-session"], "passthrough_subcommands": ["mcp", "extensions", "hooks"]},
       "live_sessions": {"scan_processes": true, "process_exclude_args": ["mcp", "extensions"]},
       "native_commands": []
     },
@@ -226,8 +229,7 @@
       "session_env": ["GROK_SESSION_ID"],
       "stop_failure_kinds": {
         "rate_limit": "usage_limit",
-        "server_error": "transient",
-        "unknown": "transient"
+        "server_error": "transient"
       },
       "use_common_patterns": true,
       "patterns": [
@@ -265,8 +267,7 @@
         "tier_limit": "usage_limit",
         "quota_exhausted": "usage_limit",
         "overloaded": "transient",
-        "server_error": "transient",
-        "unknown": "transient"
+        "server_error": "transient"
       },
       "use_common_patterns": true,
       "patterns": [

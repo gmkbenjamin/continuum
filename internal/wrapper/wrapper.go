@@ -347,6 +347,7 @@ func Run(o Options) (int, error) {
 					recent := ansi.Strip(sinceInput.String())
 					shown := shownText()
 					saved := draft.Text()
+					hadInput := draft.hadInput
 					uncertain := draft.Uncertain() || len(draft.pending) != 0
 					incomplete := draft.inPaste || draft.reply != 0
 					screenDraft, foundPrompt, bracketedPaste := screenPromptDraft()
@@ -373,6 +374,17 @@ func Run(o Options) (int, error) {
 							return "could not read the existing input safely; clear or submit it, then resume", false
 						}
 						saved = screenDraft
+					} else if saved == "" && hadInput && foundPrompt && screenDraft != "" {
+						// The screen shows text in the input box after user input
+						// even though the keystroke buffer reset (e.g. Enter accepted
+						// a completion rather than submitting). Protect it as an
+						// uncertain draft, without flagging non-dim placeholders when
+						// the user has not typed.
+						if strings.ContainsRune(screenDraft, '\n') {
+							return "could not read the existing input safely; clear or submit it, then resume", false
+						}
+						saved = screenDraft
+						uncertain = true
 					}
 
 					mode := core.NormalizeDraftHandling(req.DraftMode)
@@ -443,6 +455,7 @@ func Run(o Options) (int, error) {
 					ring = ansi.NewRing(16 * 1024)
 					sinceInput = ansi.NewRing(16 * 1024)
 					draft.Reset()
+					draft.hadInput = false
 					turnGen++
 					changed = false
 					mu.Unlock()
@@ -587,7 +600,13 @@ func Run(o Options) (int, error) {
 				Harness: harness, Kind: m.Kind, Message: m.Text, At: now, Source: "wrapper",
 				Location: &core.Location{Kind: "wrapper", Target: id}, Cwd: cwd, Hit: m.Hit,
 			}
-			if h.NeverResume(m.Text) {
+			neverText := m.Text
+			if fromScreen {
+				neverText = strings.Join(rules.TailLines(shown, min(r.Defaults.TailLines, 12)), "\n")
+			} else {
+				neverText = strings.Join(rules.TailLines(text, min(r.Defaults.TailLines, 12)), "\n")
+			}
+			if h.NeverResume(neverText) {
 				ev.Kind = core.KindNeverResume
 			}
 			if ev.Kind == core.KindUsageLimit {

@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+# Builds Continuum for macOS (arm64, amd64), Linux (amd64, arm64), and Windows
+# (amd64, arm64), writes dist/SHA256SUMS, and links ./continuum to the host binary.
+#
+# Usage:
+#   scripts/build-all.sh [--test] [--skip-vet] [--version X.Y.Z]
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+cd "$ROOT"
+
+RUN_TEST=false
+RUN_VET=true
+VERSION=""
+DIST_DIR="${DIST_DIR:-dist}"
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --test)
+      RUN_TEST=true
+      shift
+      ;;
+    --skip-vet)
+      RUN_VET=false
+      shift
+      ;;
+    --version)
+      [[ $# -ge 2 ]] || { echo "error: --version requires an argument" >&2; exit 2; }
+      VERSION="$2"
+      shift 2
+      ;;
+    -h|--help)
+      sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'
+      exit 0
+      ;;
+    *)
+      echo "error: unknown option: $1" >&2
+      exit 2
+      ;;
+  esac
+done
+
+if [[ -z "$VERSION" ]]; then
+  VERSION=$(awk -F'= ' '/^VERSION \?=/ {print $2; exit}' Makefile)
+fi
+if [[ -z "$VERSION" ]]; then
+  echo "error: could not determine VERSION from Makefile" >&2
+  exit 1
+fi
+
+LDFLAGS="-s -w -X github.com/continuum-dev/continuum/internal/core.Version=${VERSION}"
+PLATFORMS=(
+  "darwin/arm64"
+  "darwin/amd64"
+  "linux/amd64"
+  "linux/arm64"
+  "windows/amd64"
+  "windows/arm64"
+)
+
+if $RUN_VET; then
+  echo "==> Running cross-platform go vet (darwin, linux, windows, freebsd)"
+  for os in darwin linux windows freebsd; do
+    GOOS="$os" go vet ./...
+  done
+fi
+
+if $RUN_TEST; then
+  echo "==> Running go test ./..."
+  go test ./...
+fi
+
+echo "==> Building Continuum v${VERSION} for all platforms into ${DIST_DIR}/"
+rm -rf "$DIST_DIR"
+mkdir -p "$DIST_DIR"
+
+for p in "${PLATFORMS[@]}"; do
+  os="${p%/*}"
+  arch="${p#*/}"
+  ext=""
+  if [[ "$os" == "windows" ]]; then
+    ext=".exe"
+  fi
+  out="${DIST_DIR}/continuum-${os}-${arch}${ext}"
+  echo "  building ${out}"
+  CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" \
+    go build -trimpath -ldflags "$LDFLAGS" -o "$out" ./cmd/continuum
+done
+
+HOST="$(go env GOOS)-$(go env GOARCH)"
+HOST_EXT=""
+if [[ "$(go env GOOS)" == "windows" ]]; then
+  HOST_EXT=".exe"
+fi
+if [[ "$DIST_DIR" == "dist" && -f "${DIST_DIR}/continuum-${HOST}${HOST_EXT}" ]]; then
+  ln -sfn "${DIST_DIR}/continuum-${HOST}${HOST_EXT}" continuum
+fi
+
+echo "==> Writing ${DIST_DIR}/SHA256SUMS"
+(
+  cd "$DIST_DIR"
+  if command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 continuum-* > SHA256SUMS
+  elif command -v sha256sum >/dev/null 2>&1; then
+    sha256sum continuum-* > SHA256SUMS
+  else
+    echo "error: neither shasum nor sha256sum found" >&2
+    exit 1
+  fi
+)
+
+cat "${DIST_DIR}/SHA256SUMS"
+echo "==> Done (v${VERSION})"

@@ -228,7 +228,10 @@ func (d *Daemon) stillOnLimit(ev core.Event, sess *store.Session) bool {
 	}
 	if ev.SessionID != "" && d.LiveFn != nil {
 		probe := &core.Job{Harness: ev.Harness, SessionID: ev.SessionID, Cwd: ev.Cwd, PID: ev.PID, Entrypoint: ev.Entrypoint}
-		if st := d.LiveFn(probe); st != nil && st.Checked {
+		if st := d.adjustLive(probe, d.LiveFn(probe)); st != nil && st.Checked {
+			if directoryGuess(st) && !d.sameSessionProcess(probe, st) {
+				return false
+			}
 			return st.Open && !st.MovedOn
 		}
 	}
@@ -253,8 +256,10 @@ func (d *Daemon) adoptIfOpen(ev core.Event) {
 		}
 	}
 	probe := &core.Job{Harness: ev.Harness, SessionID: ev.SessionID, Cwd: ev.Cwd, PID: ev.PID, Entrypoint: ev.Entrypoint}
-	st := d.LiveFn(probe)
-	open := st != nil && st.Open && !st.MovedOn
+	st := d.adjustLive(probe, d.LiveFn(probe))
+	// Reject directory-only process guesses so an unrelated session open in
+	// the same folder never adopts up-to-8-day-old closed history.
+	open := st != nil && st.Open && !st.MovedOn && (!directoryGuess(st) || d.sameSessionProcess(probe, st))
 	if !open && ev.Location != nil && ev.Location.Kind == "wrapper" && deliver.WrapperAlive(d.Paths, ev.Location.Target) {
 		open = true
 	}
@@ -322,7 +327,8 @@ func (d *Daemon) scanPanes() {
 			// Compare relative reset text against the same reference time.
 			limit.seenAt = previous.seenAt
 		}
-		if h.NeverResume(m.Text) {
+		tailText := strings.Join(rules.TailLines(text, 12), "\n")
+		if h.NeverResume(tailText) {
 			limit.kind = core.KindNeverResume
 		}
 		if limit.kind == core.KindUsageLimit {

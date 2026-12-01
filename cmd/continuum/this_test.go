@@ -388,4 +388,19 @@ func TestUnchooseResetAndControlWithThisAndWrapper(t *testing.T) {
 	if jobs["antigravity@wrapper"].State != core.StateCancelled {
 		t.Fatalf("antigravity@wrapper:w2 state = %s, want cancelled", jobs["antigravity@wrapper"].State)
 	}
+	// Bare session prefix without harness prefix works too.
+	if err := cmdControl("cancel", []string{"1a2b9999"}); err != nil {
+		t.Fatalf("cancel bare prefix 1a2b9999: %v", err)
+	}
+	jobs, _ = store.LoadJobs(p.Jobs)
+	if jobs["codex:1a2b9999"].State != core.StateCancelled {
+		t.Fatalf("codex:1a2b9999 state = %s, want cancelled", jobs["codex:1a2b9999"].State)
+	}
+	// Cancelling an already-cancelled or nonexistent selector returns an error.
+	if err := cmdControl("cancel", []string{"1a2b9999"}); err == nil {
+		t.Fatalf("expected error cancelling already-cancelled job")
+	}
+	if err := cmdControl("cancel", []string{"nonexistent-id"}); err == nil {
+		t.Fatalf("expected error cancelling unknown selector")
+	}
 }

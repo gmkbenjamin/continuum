@@ -20,14 +20,22 @@ import (
 	"github.com/continuum-dev/continuum/internal/store"
 )
 
-func (d *Daemon) runDue() {
+func (d *Daemon) runDue() bool {
 	now := d.Now()
+	saved := false
 	for _, j := range store.SortedJobs(d.Jobs) {
 		if j.State != core.StatePending || j.DueAt.After(now) {
 			continue
 		}
 		d.runJob(j)
+		// Persist immediately after each job so a crash mid-loop cannot leave a
+		// delivered job pending on disk and trigger a duplicate turn on restart.
+		if d.dirty {
+			d.save()
+			saved = true
+		}
 	}
+	return saved
 }
 
 func (d *Daemon) sessionActiveSince(j *core.Job) bool {

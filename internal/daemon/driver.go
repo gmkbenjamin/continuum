@@ -33,9 +33,6 @@ type AgentDriver interface {
 	// SkipPaneScan reports whether the tmux pane scanner skips this agent
 	// because hooks/transcripts observe it more precisely.
 	SkipPaneScan() bool
-	// ModelSpecificLimits reports whether an answer on another model should
-	// never lift a limit on this agent's model early.
-	ModelSpecificLimits() bool
 	// AlwaysExactPIDs reports whether hooks always report the exact agent PID.
 	AlwaysExactPIDs() bool
 }
@@ -60,9 +57,8 @@ func (defaultDriver) AllowUniqueWrapperBinding(h *rules.Harness) bool {
 	// report open sessions directly and should not fall back to folder binding.
 	return len(h.LiveSessions.Command) == 0 && h.LiveSessions.RegistryDir == "" && h.LiveSessions.RegistryFile == ""
 }
-func (defaultDriver) SkipPaneScan() bool        { return false }
-func (defaultDriver) ModelSpecificLimits() bool { return false }
-func (defaultDriver) AlwaysExactPIDs() bool     { return false }
+func (defaultDriver) SkipPaneScan() bool    { return false }
+func (defaultDriver) AlwaysExactPIDs() bool { return false }
 
 type claudeDriver struct{ defaultDriver }
 
@@ -100,7 +96,6 @@ type antigravityDriver struct{ defaultDriver }
 func (antigravityDriver) IgnoreTranscript(path string) bool {
 	return sources.IsAntigravitySubagent(path)
 }
-func (antigravityDriver) ModelSpecificLimits() bool { return true }
 
 type opencodeDriver struct{ defaultDriver }
 
