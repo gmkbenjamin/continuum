@@ -3,9 +3,13 @@
 package wrapper
 
 import (
+	"bufio"
 	"encoding/json"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -22,7 +26,7 @@ func TestMain(m *testing.M) {
 }
 
 // runFake runs a shell script under the wrapper and returns the events it
-// reported. send, if set, is written to the agent's input after delay.
+// reported. If send is set, it waits for the initial limit frame, then delay.
 func runFake(t *testing.T, script, send string, delay time.Duration) []core.Event {
 	home := t.TempDir()
 	t.Setenv("CONTINUUM_HOME", home)
@@ -30,16 +34,37 @@ func runFake(t *testing.T, script, send string, delay time.Duration) []core.Even
 	if err != nil {
 		t.Fatal(err)
 	}
-	devnull, _ := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
-	defer devnull.Close()
-	go func() {
-		if send != "" {
-			time.Sleep(delay)
-			inW.Write([]byte(send))
-		}
-	}()
+	defer in.Close()
 	defer inW.Close()
-	if _, err := Run(Options{Harness: "opencode", Argv: []string{"/bin/sh", "-c", script}, Stdin: in, Stdout: devnull}); err != nil {
+	out, outW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out.Close()
+	defer outW.Close()
+	done := make(chan error, 1)
+	go func() {
+		reader := bufio.NewReader(out)
+		if send != "" {
+			rendered, err := reader.ReadString('M')
+			if err != nil || !strings.HasSuffix(rendered, "4:00 PM") {
+				done <- fmt.Errorf("initial limit frame missing: %q (%v)", rendered, err)
+				return
+			}
+			time.Sleep(delay)
+			if _, err := inW.Write([]byte(send)); err != nil {
+				done <- err
+				return
+			}
+		}
+		_, err := io.Copy(io.Discard, reader)
+		done <- err
+	}()
+	if _, err := Run(Options{Harness: "opencode", Argv: []string{"/bin/sh", "-c", script}, Stdin: in, Stdout: outW}); err != nil {
+		t.Fatal(err)
+	}
+	outW.Close()
+	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
 	var evs []core.Event
@@ -76,7 +101,7 @@ func TestLimitDrawnByCursorIsDetected(t *testing.T) {
 // history, not a new stall.
 func TestLimitOnScreenBeforeAPromptIsStale(t *testing.T) {
 	script := drawLimit + `i=0; while [ $i -lt 20 ]; do printf '\033[1;3HNew session %d' $i; sleep 0.1; i=$((i+1)); done; sleep 3`
-	evs := runFake(t, script, "carry on\r", 500*time.Millisecond)
+	evs := runFake(t, script, "carry on\r", 0)
 	for _, e := range evs {
 		if e.Kind == core.KindUsageLimit {
 			t.Fatalf("old message reported again: %+v", e)

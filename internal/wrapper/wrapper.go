@@ -291,7 +291,7 @@ func Run(o Options) (int, error) {
 		}
 	}()
 
-	// child -> stdout, and into the ring for detection
+	// Update the screen model before showing the output the user can respond to.
 	outDone := make(chan struct{})
 	go func() {
 		defer close(outDone)
@@ -299,7 +299,6 @@ func Run(o Options) (int, error) {
 		for {
 			n, err := child.Read(buf)
 			if n > 0 {
-				_, _ = o.Stdout.Write(buf[:n])
 				mu.Lock()
 				ring.Write(buf[:n])
 				sinceInput.Write(buf[:n])
@@ -307,6 +306,7 @@ func Run(o Options) (int, error) {
 				lastOutput = time.Now()
 				changed = true
 				mu.Unlock()
+				_, _ = o.Stdout.Write(buf[:n])
 			}
 			if err != nil {
 				return
