@@ -594,7 +594,7 @@ func viaNative(o Options, h *rules.Harness, job *core.Job) (Result, error) {
 			return Result{}, ErrQueued
 		}
 		if err != nil {
-			if errors.Is(err, context.DeadlineExceeded) {
+			if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrUnconfirmed) {
 				return Result{}, fmt.Errorf("%w: %s: %v", ErrUnconfirmed, nc.Name, err)
 			}
 			reasons = append(reasons, nc.Name+": "+err.Error())

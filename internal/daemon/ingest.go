@@ -18,10 +18,14 @@ import (
 	"github.com/continuum-dev/continuum/internal/store"
 )
 
-func (d *Daemon) ingestSpool() {
+func (d *Daemon) ingestSpool() bool {
+	if !d.commitSpool() {
+		return false
+	}
 	entries, err := os.ReadDir(d.Paths.Spool)
 	if err != nil {
-		return
+		d.warnf("read event spool: %v", err)
+		return false
 	}
 	names := make([]string, 0, len(entries))
 	for _, e := range entries {
@@ -33,10 +37,14 @@ func (d *Daemon) ingestSpool() {
 	for _, n := range names {
 		path := filepath.Join(d.Paths.Spool, n)
 		data, err := os.ReadFile(path)
-		os.Remove(path)
 		if err != nil {
-			continue
+			if os.IsNotExist(err) {
+				continue
+			}
+			d.warnf("read spool event %s: %v", n, err)
+			return false
 		}
+		d.spoolHandled = append(d.spoolHandled, path)
 		var ev core.Event
 		if json.Unmarshal(data, &ev) != nil {
 			d.debugf("spool: unreadable event file %s skipped", n)
@@ -44,6 +52,29 @@ func (d *Daemon) ingestSpool() {
 		}
 		d.Handle(ev)
 	}
+	return d.commitSpool()
+}
+
+func (d *Daemon) commitSpool() bool {
+	if len(d.spoolHandled) == 0 {
+		return true
+	}
+	if d.dirty {
+		if !d.save() {
+			return false
+		}
+		d.lastSnapshot = time.Time{}
+	}
+	for len(d.spoolHandled) > 0 {
+		path := d.spoolHandled[0]
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			d.warnf("remove processed spool event %s: %v", filepath.Base(path), err)
+			return false
+		}
+		d.spoolHandled = d.spoolHandled[1:]
+	}
+	d.spoolHandled = nil
+	return true
 }
 
 func (d *Daemon) scanSources() {

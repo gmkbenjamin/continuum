@@ -571,8 +571,13 @@ func cmdControl(action string, args []string) error {
 			}
 		}
 	}
-	if daemonRunning(p) {
-		if err := core.SpoolEvent(p, core.Event{Kind: "control", Message: action + " " + sel, Source: "cli"}); err != nil {
+	ev := core.Event{Kind: "control", Message: action + " " + sel, Source: "cli"}
+	for _, job := range matchedJobs {
+		ev.ControlKeys = append(ev.ControlKeys, job.Key)
+	}
+	lock, err := store.Lock(p.Lock)
+	if errors.Is(err, store.ErrLocked) {
+		if err := core.SpoolEvent(p, ev); err != nil {
 			return err
 		}
 		if action == "cancel" {
@@ -588,13 +593,19 @@ func cmdControl(action string, args []string) error {
 		fmt.Printf("asked Continuum to %s %s\n", action, display)
 		return nil
 	}
-	// Nothing running: apply the change to the saved state directly.
-	d, err := daemon.New(p)
 	if err != nil {
 		return err
 	}
-	d.Handle(core.Event{Kind: "control", Message: action + " " + sel})
-	if err := store.SaveJSON(p.Jobs, d.Jobs); err != nil {
+	// Nothing running: apply the change to the saved state directly.
+	if err := func() error {
+		defer lock.Close()
+		d, err := daemon.New(p)
+		if err != nil {
+			return err
+		}
+		d.Handle(ev)
+		return store.SaveJSON(p.Jobs, d.Jobs)
+	}(); err != nil {
 		return err
 	}
 	if action == "cancel" {

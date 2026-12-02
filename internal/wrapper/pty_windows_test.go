@@ -3,10 +3,35 @@
 package wrapper
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 	"unicode/utf16"
 )
+
+func TestWindowsWrapperRunsBatchInConPTY(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CONTINUUM_HOME", dir)
+	batch := filepath.Join(dir, "fake agent.cmd")
+	if err := os.WriteFile(batch, []byte("@echo off\r\necho wrapped agent\r\nexit /b 7\r\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	in, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer in.Close()
+	out, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out.Close()
+	code, err := Run(Options{Harness: "generic", Argv: []string{batch}, Stdin: in, Stdout: out})
+	if code != 7 || err != nil {
+		t.Fatalf("batch in ConPTY exited with %d (%v)", code, err)
+	}
+}
 
 func decodeEnvBlock(b []uint16) []string {
 	var out []string
@@ -47,49 +72,5 @@ func TestMakeEnvBlockDeduplicatesAndSortsCaseInsensitively(t *testing.T) {
 	}
 	if empty := makeEnvBlock(nil); !reflect.DeepEqual(empty, []uint16{0, 0}) {
 		t.Fatalf("empty env block = %v, want double NUL [0 0]", empty)
-	}
-}
-
-func TestBuildCommandLine(t *testing.T) {
-	cases := []struct {
-		name    string
-		path    string
-		argv    []string
-		comspec string
-		want    string
-	}{
-		{
-			name: "exe with spaces",
-			path: `C:\Program Files\Claude\claude.exe`,
-			argv: []string{"claude", "--prompt", "hello world"},
-			want: `"C:\Program Files\Claude\claude.exe" --prompt "hello world"`,
-		},
-		{
-			name:    "cmd shim with multiple quoted parts",
-			path:    `C:\Program Files\nodejs\claude.cmd`,
-			argv:    []string{"claude", "--prompt", "hello world"},
-			comspec: `C:\Windows\system32\cmd.exe`,
-			want:    `C:\Windows\system32\cmd.exe /d /s /c ""C:\Program Files\nodejs\claude.cmd" --prompt "hello world""`,
-		},
-		{
-			name:    "uppercase bat with spaced comspec and embedded quote",
-			path:    `C:\Tools\My Agent\run.BAT`,
-			argv:    []string{"run.BAT", `say "hi"`},
-			comspec: `C:\Custom Shell\cmd.exe`,
-			want:    `"C:\Custom Shell\cmd.exe" /d /s /c ""C:\Tools\My Agent\run.BAT" "say \"hi\"""`,
-		},
-		{
-			name: "cmd fallback to default cmd.exe",
-			path: `C:\bin\agent.cmd`,
-			argv: []string{"agent"},
-			want: `cmd.exe /d /s /c "C:\bin\agent.cmd"`,
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := buildCommandLine(tc.path, tc.argv, tc.comspec); got != tc.want {
-				t.Fatalf("buildCommandLine(%q, %q, %q) =\n  %s\nwant:\n  %s", tc.path, tc.argv, tc.comspec, got, tc.want)
-			}
-		})
 	}
 }

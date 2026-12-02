@@ -46,6 +46,7 @@ type Instance struct {
 	PID             int            `json:"pid,omitempty"`
 	StartedAt       time.Time      `json:"started_at,omitzero"`
 	ActiveSessionID string         `json:"active_session_id,omitempty"`
+	ActiveSessionAt time.Time      `json:"active_session_at,omitzero"`
 	UpdatedAt       time.Time      `json:"updated_at,omitzero"`
 }
 
@@ -78,6 +79,11 @@ func LoadJobs(path string) (map[string]*core.Job, error) {
 	err := LoadJSON(path, &jobs)
 	if jobs == nil {
 		jobs = map[string]*core.Job{}
+	}
+	for key, job := range jobs {
+		if job == nil {
+			delete(jobs, key)
+		}
 	}
 	return jobs, err
 }

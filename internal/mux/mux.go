@@ -57,7 +57,11 @@ func InPane(r *rules.Rules, env map[string]string, loc *core.Location) bool {
 	// A pane id is only unique within its server or session (tmux's %3,
 	// screen's window 0 and zellij's pane 0 exist in each one): when both
 	// say which, it must be the same.
-	return got.Socket == "" || loc.Socket == "" || got.Socket == loc.Socket
+	if got.Socket != "" && loc.Socket != "" && got.Socket != loc.Socket {
+		return false
+	}
+	wantSession, gotSession := loc.Extra["session"], got.Extra["session"]
+	return wantSession == "" || gotSession == "" || wantSession == gotSession
 }
 
 func locate(m *rules.Multiplexer, env map[string]string) *core.Location {
@@ -85,7 +89,11 @@ func locate(m *rules.Multiplexer, env map[string]string) *core.Location {
 	if m.TargetFormat != "" && !strings.Contains(target, "_") {
 		target = fmt.Sprintf(m.TargetFormat, target)
 	}
-	return &core.Location{Kind: m.Name, Target: target, Socket: socket}
+	loc := &core.Location{Kind: m.Name, Target: target, Socket: socket}
+	if m.Name == "rex" && env["REX_SESSION"] != "" {
+		loc.Extra = map[string]string{"session": env["REX_SESSION"]}
+	}
+	return loc
 }
 
 func EnvMap(environ []string) map[string]string {
@@ -162,6 +170,7 @@ func vars(loc *core.Location, text string) map[string]string {
 	return map[string]string{
 		"target":      loc.Target,
 		"socket":      loc.Socket,
+		"session":     loc.Extra["session"],
 		"text":        text,
 		"text_screen": screenEscape(text),
 	}

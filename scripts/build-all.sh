@@ -71,9 +71,9 @@ if $RUN_TEST; then
 fi
 
 echo "==> Building Continuum v${VERSION} for all platforms into ${DIST_DIR}/"
-rm -rf "$DIST_DIR"
 mkdir -p "$DIST_DIR"
 
+artifacts=()
 for p in "${PLATFORMS[@]}"; do
   os="${p%/*}"
   arch="${p#*/}"
@@ -81,10 +81,12 @@ for p in "${PLATFORMS[@]}"; do
   if [[ "$os" == "windows" ]]; then
     ext=".exe"
   fi
-  out="${DIST_DIR}/continuum-${os}-${arch}${ext}"
+  name="continuum-${os}-${arch}${ext}"
+  out="${DIST_DIR}/$name"
   echo "  building ${out}"
   CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" \
     go build -trimpath -ldflags "$LDFLAGS" -o "$out" ./cmd/continuum
+  artifacts+=("$name")
 done
 
 HOST="$(go env GOOS)-$(go env GOARCH)"
@@ -100,9 +102,9 @@ echo "==> Writing ${DIST_DIR}/SHA256SUMS"
 (
   cd "$DIST_DIR"
   if command -v shasum >/dev/null 2>&1; then
-    shasum -a 256 continuum-* > SHA256SUMS
+    shasum -a 256 "${artifacts[@]}" > SHA256SUMS
   elif command -v sha256sum >/dev/null 2>&1; then
-    sha256sum continuum-* > SHA256SUMS
+    sha256sum "${artifacts[@]}" > SHA256SUMS
   else
     echo "error: neither shasum nor sha256sum found" >&2
     exit 1

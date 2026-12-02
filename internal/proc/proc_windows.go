@@ -3,6 +3,7 @@
 package proc
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,12 +21,47 @@ const (
 	createNoWindow        = 0x08000000
 )
 
+func newCommand(ctx context.Context, name string, args ...string) (*exec.Cmd, error) {
+	path, err := exec.LookPath(name)
+	if err != nil || !IsWindowsBatch(path) {
+		return exec.CommandContext(ctx, name, args...), nil
+	}
+	shell, err := WindowsCommandShell()
+	if err != nil {
+		return nil, err
+	}
+	line, err := WindowsCommandLine(path, append([]string{name}, args...), shell)
+	if err != nil {
+		return nil, err
+	}
+	cmd := exec.CommandContext(ctx, shell)
+	cmd.SysProcAttr = &syscall.SysProcAttr{CmdLine: line}
+	return cmd, nil
+}
+
+// WindowsCommandShell resolves the interpreter used for Windows batch scripts.
+func WindowsCommandShell() (string, error) {
+	shell := os.Getenv("ComSpec")
+	if shell == "" {
+		shell = "cmd.exe"
+	}
+	return exec.LookPath(shell)
+}
+
 func hideWindow(cmd *exec.Cmd) {
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: createNoWindow}
+	setWindowFlags(cmd, createNoWindow)
 }
 
 func detach(cmd *exec.Cmd) {
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: createNewProcessGroup | detachedProcess}
+	setWindowFlags(cmd, createNewProcessGroup|detachedProcess)
+}
+
+func setWindowFlags(cmd *exec.Cmd, flags uint32) {
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	cmd.SysProcAttr.HideWindow = true
+	cmd.SysProcAttr.CreationFlags = flags
 }
 
 // Alive reports whether pid exists.

@@ -1,4 +1,4 @@
-package deliver
+package proc
 
 import (
 	"errors"
@@ -65,14 +65,15 @@ func escapeCmdExeMeta(s string) string {
 	return b.String()
 }
 
-func isBatchFile(path string) bool {
+// IsWindowsBatch reports whether a path names a cmd.exe script.
+func IsWindowsBatch(path string) bool {
 	ext := filepath.Ext(path)
 	return strings.EqualFold(ext, ".cmd") || strings.EqualFold(ext, ".bat")
 }
 
-// buildWinCmdLine safely constructs a Windows CreateProcess command line,
+// WindowsCommandLine safely constructs a Windows CreateProcess command line,
 // defending against cmd.exe injection when executing .cmd/.bat shims.
-func buildWinCmdLine(path string, argv []string, comspec string) (string, error) {
+func WindowsCommandLine(path string, argv []string, comspec string) (string, error) {
 	if strings.ContainsAny(path, "\x00\r\n") {
 		return "", errors.New("executable path contains control characters")
 	}
@@ -81,7 +82,7 @@ func buildWinCmdLine(path string, argv []string, comspec string) (string, error)
 			return "", errors.New("argument contains NUL byte")
 		}
 	}
-	if !isBatchFile(path) {
+	if !IsWindowsBatch(path) {
 		parts := make([]string, len(argv))
 		parts[0] = escapeWinArg(path)
 		for i := 1; i < len(argv); i++ {

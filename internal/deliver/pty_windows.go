@@ -13,6 +13,8 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/continuum-dev/continuum/internal/proc"
 )
 
 var procUpdateProcThreadAttribute = windows.NewLazySystemDLL("kernel32.dll").NewProc("UpdateProcThreadAttribute")
@@ -90,16 +92,13 @@ func startPTY(argv []string, dir string, env []string) (*ptyChild, error) {
 		return nil, err
 	}
 	comspec := ""
-	if isBatchFile(path) {
-		comspec = os.Getenv("ComSpec")
-		if comspec == "" {
-			comspec = "cmd.exe"
-		}
-		if cs, err := exec.LookPath(comspec); err == nil {
-			comspec = cs
+	if proc.IsWindowsBatch(path) {
+		comspec, err = proc.WindowsCommandShell()
+		if err != nil {
+			return nil, err
 		}
 	}
-	cmdline, err := buildWinCmdLine(path, argv, comspec)
+	cmdline, err := proc.WindowsCommandLine(path, argv, comspec)
 	if err != nil {
 		return nil, err
 	}

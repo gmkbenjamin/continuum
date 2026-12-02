@@ -196,9 +196,7 @@ func parseSegment(seg string, ref time.Time, local *time.Location) (time.Time, b
 		mm, _ := strconv.Atoi(seg[loc[4]:loc[5]])
 		ss, _ := strconv.Atoi(seg[loc[6]:loc[7]])
 		total := time.Duration(hh)*time.Hour + time.Duration(mm)*time.Minute + time.Duration(ss)*time.Second
-		if total > 0 {
-			return ref.Add(total), true
-		}
+		return ref.Add(total), true
 	}
 	if loc := relRe.FindStringSubmatchIndex(seg); loc != nil && loc[0] <= absPos {
 		var total time.Duration
@@ -327,6 +325,8 @@ func parseSegment(seg string, ref time.Time, local *time.Location) (time.Time, b
 		if !explicitYear && t.Before(ref.Add(-36*time.Hour)) {
 			t = t.AddDate(1, 0, 0)
 		}
+	case todayOnly:
+		// The message names this date even if its reset time has passed.
 	case dayShift >= 0:
 		t = t.AddDate(0, 0, dayShift)
 		// "resets Mon 6pm" seen on Monday after 6pm means next Monday.

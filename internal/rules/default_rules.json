@@ -702,9 +702,9 @@
       "priority": 50,
       "env_target": "REX_BLOCK",
       "env_socket": "REX_SERVER",
-      "send_text": ["rex", ["-S", "{socket}"], "--autostart=false", "send", "-b", "{target}", "{text}"],
-      "send_enter": ["rex", ["-S", "{socket}"], "--autostart=false", "send-key", "-b", "{target}", "enter"],
-      "capture": ["rex", ["-S", "{socket}"], "--autostart=false", "capture", "-b", "{target}", "--trim", "--unwrap"]
+      "send_text": ["rex", ["-S", "{socket}"], "--autostart=false", "send", ["-s", "{session}"], "-b", "{target}", "{text}"],
+      "send_enter": ["rex", ["-S", "{socket}"], "--autostart=false", "send-key", ["-s", "{session}"], "-b", "{target}", "enter"],
+      "capture": ["rex", ["-S", "{socket}"], "--autostart=false", "capture", ["-s", "{session}"], "-b", "{target}", "--trim", "--unwrap"]
     },
     "wezterm": {
       "priority": 60,

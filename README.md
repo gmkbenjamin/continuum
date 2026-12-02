@@ -3,11 +3,10 @@
 **When your AI coding agent hits its usage limit, Continuum picks the work back up
 after the limit resets.**
 
-Continuum watches Claude Code, Codex, Grok Build, Muse Code, Cursor CLI, opencode and
-about 25 other coding agents. When
-one stops on a usage limit or a temporary API error, it waits for the reset and
-continues **the same session, in place**. It never starts a new session or a copy, and
-the window doesn't need to be focused, visible or even unlocked.
+Continuum watches Claude Code, Codex, Grok Build, Muse Code, Cursor CLI, OpenCode and
+other coding agents. When one stops on a usage limit or a temporary API error,
+Continuum waits for the reset and resumes the same conversation. It can resume a
+closed conversation when the agent supports it.
 
 ```
 You've hit your session limit · resets 10am
@@ -46,10 +45,9 @@ while Codex is idle. [How early reset detection works](docs/how-it-works.md#how-
 
 ## Install
 
-Download the file for your computer from the
-[latest release](https://github.com/gmkbenjamin/continuum/releases/latest)
-(`continuum-darwin-arm64` for an Apple-silicon Mac, `-darwin-amd64`, `-linux-amd64`,
-`-linux-arm64`, `-windows-amd64.exe`, `-windows-arm64.exe`), then:
+Download the matching binary for macOS, Linux or Windows (amd64 or arm64).
+Use `darwin-arm64` for Apple silicon and `darwin-amd64` for Intel Macs.
+[Latest release](https://github.com/gmkbenjamin/continuum/releases/latest)
 
 ```sh
 chmod +x continuum-darwin-arm64
@@ -57,8 +55,11 @@ xattr -d com.apple.quarantine continuum-darwin-arm64   # macOS: the download isn
 ./continuum-darwin-arm64 install
 ```
 
-Or build it with [Go](https://go.dev/dl/) 1.26+: `git clone
-https://github.com/gmkbenjamin/continuum.git && cd continuum && make build && ./continuum install`.
+On Linux, use your binary name and skip `xattr`. On Windows, run
+`continuum-windows-amd64.exe install` from the download folder in Command Prompt,
+or use the arm64 executable.
+
+To build from source with Go 1.26 or later, run `make build`. [Get Go](https://go.dev/dl/)
 
 `install` lists everything it will change and asks first. Choose **background**
 (recommended: starts at login) or **standalone** (works only while `continuum watch` is
@@ -147,11 +148,12 @@ install gets back its exact original bytes.
   near, but closing a laptop lid on battery still sleeps it; overdue resumes run on wake.
 - Continuum sends a notification when a session is still open and no delivery
   route can reach it.
-- Windows, WezTerm, kitty and Ghostty support is built but not yet tested on real systems.
+- WezTerm, kitty and Ghostty have limited end-to-end test coverage.
 
 ## More
 
 [How it works](docs/how-it-works.md) · [Settings](docs/configuration.md) ·
 [Agents](docs/agents.md) · [Commands](docs/cli.md) · [Changelog](CHANGELOG.md)
 
-Build and test: `make build`, `make test`, `make integration`, `make dist`.
+Run `make test` for unit tests and `make integration` for the Unix terminal suite.
+`scripts/build-all.sh` builds all six binaries and writes checksums.

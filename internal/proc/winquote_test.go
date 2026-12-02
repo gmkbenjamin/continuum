@@ -1,4 +1,4 @@
-package deliver
+package proc
 
 import (
 	"strings"
@@ -7,7 +7,7 @@ import (
 
 func TestBuildWinCmdLineBatchSafety(t *testing.T) {
 	// Normal executable passes through Win32 quoting without cmd.exe wrapper.
-	got, err := buildWinCmdLine(`C:\Program Files\claude\claude.exe`, []string{"claude", "--resume", "abc 123"}, "")
+	got, err := WindowsCommandLine(`C:\Program Files\claude\claude.exe`, []string{"claude", "--resume", "abc 123"}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -17,7 +17,7 @@ func TestBuildWinCmdLineBatchSafety(t *testing.T) {
 	}
 
 	// .cmd shim escapes every cmd.exe metacharacter (BatBadBut mitigation).
-	cmdLine, err := buildWinCmdLine(
+	cmdLine, err := WindowsCommandLine(
 		`C:\Users\dev\AppData\Roaming\npm\codex.cmd`,
 		[]string{"codex", `resume`, `"&calc.exe&%TEMP%|echo hi`},
 		`C:\Windows\System32\cmd.exe`,
@@ -47,10 +47,10 @@ func TestBuildWinCmdLineBatchSafety(t *testing.T) {
 	}
 
 	// Newlines in batch args are rejected outright.
-	if _, err := buildWinCmdLine(`C:\npm\codex.cmd`, []string{"codex", "a\ncalc.exe"}, ""); err == nil {
+	if _, err := WindowsCommandLine(`C:\npm\codex.cmd`, []string{"codex", "a\ncalc.exe"}, ""); err == nil {
 		t.Fatal("expected error for newline in batch argument")
 	}
-	if _, err := buildWinCmdLine(`C:\npm\codex&evil.cmd`, []string{"codex"}, ""); err == nil {
+	if _, err := WindowsCommandLine(`C:\npm\codex&evil.cmd`, []string{"codex"}, ""); err == nil {
 		t.Fatal("expected error for unsafe characters in batch path")
 	}
 }

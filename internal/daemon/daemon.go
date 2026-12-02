@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -78,14 +79,17 @@ type Daemon struct {
 	replies     map[string]replySeen
 	// answered: per account, the latest model answer on the plan (see
 	// lifted.go), for limits reported after it is read.
-	answered         map[string]core.Event
-	lastScan         time.Time
-	lastPaneScan     time.Time
-	lastOpenCodeScan time.Time
-	lastClosedCheck  time.Time
-	lastSnapshot     time.Time
-	dirty            bool
-	codexQuotaPoll   codexQuotaPoll
+	answered           map[string]core.Event
+	lastScan           time.Time
+	lastPaneScan       time.Time
+	lastOpenCodeScan   time.Time
+	lastClosedCheck    time.Time
+	lastSnapshot       time.Time
+	dirty              bool
+	spoolHandled       []string
+	spoolBlocked       bool
+	settingsUnreadable bool
+	codexQuotaPoll     codexQuotaPoll
 }
 
 // New loads state from disk.
@@ -111,6 +115,13 @@ func New(p core.Paths) (*Daemon, error) {
 	if d.Jobs, err = store.LoadJobs(p.Jobs); err != nil {
 		d.Log.Warnf("jobs file unreadable, starting empty: %v", err)
 		d.Jobs = map[string]*core.Job{}
+	}
+	for _, j := range d.Jobs {
+		if j.DeliveryInFlight {
+			j.DeliveryInFlight = false
+			markJobNeedsUser(j, "delivery was interrupted and the prompt may already have arrived; check the session", true, d.Now())
+			d.dirty = true
+		}
 	}
 	d.reconcileLoadedJobs()
 	if err := store.LoadJSON(p.Sessions, &d.Sessions); err != nil || d.Sessions == nil {
@@ -197,15 +208,19 @@ func (d *Daemon) reconcileLoadedJobs() {
 
 func (d *Daemon) reload() {
 	cfg, err := core.LoadConfig(d.Paths.Config)
+	d.settingsUnreadable = err != nil
 	if err != nil {
-		d.warnf("config %s ignored: %v", d.Paths.Config, err)
+		d.warnf("config %s unreadable, pausing resumes: %v", d.Paths.Config, err)
+	} else {
+		d.Config = cfg
 	}
-	d.Config = cfg
 	sc, err := scope.Load(d.Paths)
 	if err != nil {
-		d.logf("scope %s unreadable, resuming every session: %v", scope.Path(d.Paths), err)
+		d.settingsUnreadable = true
+		d.warnf("scope %s unreadable, pausing resumes: %v", scope.Path(d.Paths), err)
+	} else {
+		d.Scope = sc
 	}
-	d.Scope = sc
 	r, err := rules.Cached(d.Paths.Rules)
 	if err != nil {
 		d.logf("%v", err)
@@ -254,20 +269,34 @@ func (d *Daemon) Run(stop <-chan struct{}) {
 }
 
 func (d *Daemon) nextDue() time.Time {
+	if d.spoolBlocked {
+		return time.Time{}
+	}
 	var next time.Time
 	for _, j := range d.Jobs {
-		if j.State == core.StatePending && (next.IsZero() || j.DueAt.Before(next)) {
+		if j.State == core.StatePending && d.resumeEnabled(j.Harness) && (next.IsZero() || j.DueAt.Before(next)) {
 			next = j.DueAt
 		}
 	}
 	return next
 }
 
+func (d *Daemon) resumeEnabled(harness string) bool {
+	return !d.settingsUnreadable && d.Config.IsEnabled() && d.Config.HarnessEnabled(harness)
+}
+
 // Tick runs one pass: ingest, scan, reconcile instances, deliver, prune, save.
 func (d *Daemon) Tick() {
 	d.reload()
+	if d.settingsUnreadable {
+		d.keepAwake()
+		return
+	}
 	d.reconcileLoadedJobs()
-	d.ingestSpool()
+	d.spoolBlocked = !d.ingestSpool()
+	if d.spoolBlocked {
+		return
+	}
 	d.reconcileInstances()
 	now := d.Now()
 	if d.Config.TranscriptsWatched() && now.Sub(d.lastScan) >= 2*d.Config.Poll() {
@@ -333,40 +362,36 @@ func (d *Daemon) Tick() {
 	d.maybePublishSnapshot(wasDirty)
 }
 
-func (d *Daemon) save() {
-	if err := store.SaveJSON(d.Paths.Jobs, d.Jobs); err != nil {
-		d.warnf("save jobs: %v", err)
-	}
-	if err := store.SaveJSON(d.Paths.Sessions, d.Sessions); err != nil {
-		d.warnf("save sessions: %v", err)
-	}
-	if err := store.SaveJSON(d.Paths.Instances, d.Instances); err != nil {
-		d.warnf("save instances: %v", err)
-	}
-	if err := store.SaveJSON(d.Paths.Offsets, d.Offsets); err != nil {
-		d.warnf("save offsets: %v", err)
+func (d *Daemon) save() bool {
+	// Only advance the transcript checkpoint after its events are on disk.
+	if !d.saveState(d.Paths.Jobs, d.Jobs) || !d.saveState(d.Paths.Sessions, d.Sessions) ||
+		!d.saveState(d.Paths.Instances, d.Instances) || !d.baseline && !d.saveState(d.Paths.Offsets, d.Offsets) {
+		d.dirty = true
+		return false
 	}
 	d.dirty = false
+	return true
+}
+
+func (d *Daemon) saveState(path string, value any) bool {
+	if err := store.SaveJSON(path, value); err != nil {
+		d.warnf("save %s: %v", filepath.Base(path), err)
+		return false
+	}
+	return true
 }
 
 // Handle applies one event.
 func (d *Daemon) Handle(ev core.Event) {
-	if !d.Config.IsEnabled() {
-		d.debugf("event ignored: Continuum is switched off (enabled: false)")
-		return
-	}
 	if ev.Kind != "control" && d.Log.Enabled(logx.Debug) {
 		d.debugf("event %s %s session=%s source=%s where=%s at=%s", ev.Harness, ev.Kind, short(ev.SessionID), ev.Source, ev.Location.String(), ev.At.Local().Format("15:04:05"))
 	}
 	if ev.Kind == "control" {
-		d.control(ev.Message)
+		d.control(ev.Message, ev.ControlKeys...)
 		return
 	}
 	if ev.Harness == "" {
 		ev.Harness = "generic"
-	}
-	if !d.Config.HarnessEnabled(ev.Harness) {
-		return
 	}
 	if DriverFor(ev.Harness).IgnoreScreenEvents(d.Config) && screenSourced(ev.Source) {
 		return // an authoritative channel (e.g. OpenCode server) owns this agent
@@ -441,6 +466,9 @@ func (d *Daemon) Handle(ev core.Event) {
 		// its reply doesn't repeat.
 		d.continued(ev, func(j *core.Job) bool { return !replyHas(ev.Message, j.Hit) && !replyHas(ev.Message, j.Message) })
 	case core.KindUsageLimit, core.KindTransient, core.KindNeverResume:
+		if ev.Kind != core.KindNeverResume && !d.resumeEnabled(ev.Harness) {
+			return
+		}
 		if d.partOfReply(ev, sess) {
 			d.logf("%s · %s: the limit text on screen is part of the agent's reply, not an error; ignoring it", d.name(ev.Harness), ev.Location.String())
 			return
@@ -473,7 +501,7 @@ func (d *Daemon) notify(j *core.Job, title, body string) {
 
 // ---- control ---------------------------------------------------------------
 
-func (d *Daemon) control(cmd string) {
+func (d *Daemon) control(cmd string, keys ...string) {
 	f := strings.Fields(cmd)
 	if len(f) < 2 {
 		return // a selector is required; an empty one never means "all"
@@ -491,7 +519,7 @@ func (d *Daemon) control(cmd string) {
 	}
 	now := d.Now()
 	for _, j := range d.Jobs {
-		if !SelectorMatches(j, sel) {
+		if len(keys) > 0 && !slices.Contains(keys, j.Key) || len(keys) == 0 && !SelectorMatches(j, sel) {
 			continue
 		}
 		switch action {

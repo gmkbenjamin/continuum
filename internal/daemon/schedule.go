@@ -206,14 +206,14 @@ func (d *Daemon) touchSession(ev core.Event, copyQuit bool) *store.Session {
 	// (an instance can host multiple conversations over its lifetime).
 	if ev.Location != nil && ev.Location.Kind == "wrapper" && ev.Location.Target != "" &&
 		!DriverFor(ev.Harness).IgnoreTranscript(ev.TranscriptPath) {
-		if inst := d.Instances[ev.Location.Target]; inst != nil {
-			if ev.Kind == core.KindSessionEnd {
-				if inst.ActiveSessionID == ev.SessionID {
-					inst.ActiveSessionID = ""
-				}
-			} else {
-				inst.ActiveSessionID = ev.SessionID
+		ended := ev.Kind == core.KindSessionEnd
+		if inst := d.Instances[ev.Location.Target]; inst != nil && !ev.At.Before(inst.ActiveSessionAt) &&
+			(!ended || inst.ActiveSessionID == ev.SessionID) {
+			inst.ActiveSessionID = ev.SessionID
+			if ended {
+				inst.ActiveSessionID = ""
 			}
+			inst.ActiveSessionAt = ev.At
 			if ev.Cwd != "" {
 				inst.Cwd = ev.Cwd
 			}
@@ -369,7 +369,16 @@ func (d *Daemon) limitEvent(ev core.Event, sess *store.Session) {
 		}
 	}
 	j := d.Jobs[key]
+	if holdsScreenResume(j, ev) {
+		return
+	}
 	if twin := d.findTwin(ev, key); twin != nil {
+		if blocksDuplicate(j, ev.At) {
+			if twin.State == core.StatePending {
+				d.skip(twin, "the conversation already has a resume decision")
+			}
+			return
+		}
 		if ev.SessionID != "" && twin.SessionID == "" {
 			// Re-key the pane/wrapper job under the session it belongs to.
 			delete(d.Jobs, twin.Key)
@@ -394,7 +403,9 @@ func (d *Daemon) limitEvent(ev core.Event, sess *store.Session) {
 			}
 			d.Jobs[key] = twin
 		}
-		d.merge(twin, ev)
+		if !blocksDuplicate(twin, ev.At) && !holdsScreenResume(twin, ev) {
+			d.merge(twin, ev)
+		}
 		return
 	}
 	if !d.Config.ClosedSessionsTracked() {
@@ -428,7 +439,8 @@ func (d *Daemon) limitEvent(ev core.Event, sess *store.Session) {
 			// A second report supplied the missing reset for this stall.
 			// Schedule it below as the first resume for the new window.
 		case j.State == core.StatePending && ev.Source != opencode.LocationKind &&
-			ev.Kind != core.KindNeverResume && !ev.At.After(j.LimitAt.Add(2*time.Minute)):
+			!ev.At.After(j.LimitAt.Add(2*time.Minute)) &&
+			(ev.Kind != core.KindNeverResume || !ev.At.Before(j.LimitAt.Add(-2*time.Minute))):
 			// The same limit seen by another observer (hook + transcript).
 			d.merge(j, ev)
 			return
@@ -523,9 +535,7 @@ func (d *Daemon) limitEvent(ev core.Event, sess *store.Session) {
 	d.dirty = true
 
 	if ev.Kind == core.KindNeverResume {
-		markJobNeedsUser(nj, "this limit needs you (billing, credits, spend cap or sign-in); Continuum will not resume it", false, now)
-		d.history("needs_user", nj, map[string]any{"message": ev.Message})
-		d.notify(nj, "Needs you", firstLine(ev.Message))
+		d.markNeverResume(nj, ev)
 		return
 	}
 	if d.stopAtMaxAttempts(nj) {
@@ -583,13 +593,35 @@ func (d *Daemon) limitEvent(ev core.Event, sess *store.Session) {
 	}
 }
 
-// findTwin finds a pending job for the same stall reported under another key:
+func blocksDuplicate(j *core.Job, at time.Time) bool {
+	if j == nil {
+		return false
+	}
+	return j.State == core.StateCancelled && !at.After(j.UpdatedAt) ||
+		j.State == core.StateNeedsUser && !at.After(j.LimitAt.Add(3*time.Minute))
+}
+
+func holdsScreenResume(j *core.Job, ev core.Event) bool {
+	return j != nil && j.State == core.StateNeedsUser && (j.ManualResumeOnly || j.Kind == core.KindNeverResume) &&
+		ev.SessionID == "" && screenSourced(ev.Source) && ev.Location != nil && j.Location != nil &&
+		ev.Location.String() == j.Location.String()
+}
+
+func (d *Daemon) markNeverResume(j *core.Job, ev core.Event) {
+	j.Kind, j.Message = core.KindNeverResume, ev.Message
+	markJobNeedsUser(j, "this limit needs you (billing, credits, spend cap or sign-in); Continuum will not resume it", false, d.Now())
+	d.history("needs_user", j, map[string]any{"message": ev.Message})
+	d.notify(j, "Needs you", firstLine(ev.Message))
+}
+
+// findTwin finds a job for the same stall reported under another key:
 // a hook or transcript knows the session id, while the wrapper or a pane scan
 // knows only where the agent runs. Matching on location (or directory) and
 // time keeps one stall to one resume.
 func (d *Daemon) findTwin(ev core.Event, key string) *core.Job {
 	for k, j := range d.Jobs {
-		if k == key || j.State != core.StatePending {
+		holdsScreen := holdsScreenResume(j, ev)
+		if k == key || j.State != core.StatePending && !blocksDuplicate(j, ev.At) && !holdsScreen {
 			continue
 		}
 		sameHarness := j.Harness == ev.Harness
@@ -608,11 +640,12 @@ func (d *Daemon) findTwin(ev core.Event, key string) *core.Job {
 		}
 		bothLoc := ev.Location != nil && j.Location != nil
 		sameLoc := bothLoc && ev.Location.String() == j.Location.String()
-		if bothLoc && !sameLoc {
+		if bothLoc && !sameLoc || !sameLoc && (j.State != core.StatePending || ev.Kind == core.KindNeverResume) ||
+			d.wrapperMovedOn(j.Location, j.SessionID) || d.wrapperMovedOn(ev.Location, ev.SessionID) {
 			continue // two different panes
 		}
 		dt := ev.At.Sub(j.LimitAt)
-		if dt < -3*time.Minute || dt > 3*time.Minute {
+		if !holdsScreen && (dt < -3*time.Minute || dt > 3*time.Minute) {
 			// A redraw on the same wrapper while its session is still waiting on
 			// an authoritative limit belongs to that pending stall, not a new one.
 			samePendingWrapper := sameLoc && ev.Location.Kind == "wrapper" &&
@@ -620,11 +653,6 @@ func (d *Daemon) findTwin(ev core.Event, key string) *core.Job {
 				j.SessionID != "" && !onlyScreenSources(j.Sources) &&
 				ev.At.After(j.LimitAt) && j.Kind == ev.Kind &&
 				limitNotice(d.Rules.Harness(j.Harness), j.Message) == limitNotice(d.Rules.Harness(ev.Harness), ev.Message) && ev.Message != ""
-			if samePendingWrapper {
-				if inst := d.Instances[ev.Location.Target]; inst != nil && inst.ActiveSessionID != "" && inst.ActiveSessionID != j.SessionID {
-					samePendingWrapper = false
-				}
-			}
 			if !samePendingWrapper {
 				continue
 			}
@@ -703,6 +731,10 @@ func (d *Daemon) merge(j *core.Job, ev core.Event) {
 	}
 	j.UpdatedAt = d.Now()
 	d.dirty = true
+	if ev.Kind == core.KindNeverResume {
+		d.markNeverResume(j, ev)
+		return
+	}
 	if j.State == core.StatePending && d.stopAtMaxAttempts(j) {
 		return
 	}
@@ -830,7 +862,7 @@ const limitWindow = 5 * time.Hour
 func (d *Daemon) sameLimit(j *core.Job) *core.Job {
 	var best *core.Job
 	for _, o := range d.Jobs {
-		if o == j || o.Kind != core.KindUsageLimit || !o.ResetKnown || !sameAccount(o, j) {
+		if o == j || o.Kind != core.KindUsageLimit || !o.ResetKnown || !sameAccount(o, j) || !sameLimitOf(o, j) {
 			continue
 		}
 		if !o.ResetAt.After(j.LimitAt) || o.LimitAt.After(j.LimitAt.Add(2*time.Minute)) || o.LimitAt.Before(j.LimitAt.Add(-limitWindow)) {
@@ -847,7 +879,7 @@ func (d *Daemon) sameLimit(j *core.Job) *core.Job {
 // hit the limit shortly before j without learning when it resets.
 func (d *Daemon) shareReset(j *core.Job) {
 	for _, o := range d.Jobs {
-		if o == j || o.State != core.StatePending || o.Kind != core.KindUsageLimit || o.ResetKnown || !sameAccount(o, j) {
+		if o == j || o.State != core.StatePending || o.Kind != core.KindUsageLimit || o.ResetKnown || !sameAccount(o, j) || !sameLimitOf(o, j) {
 			continue
 		}
 		if o.LimitAt.After(j.LimitAt.Add(2*time.Minute)) || o.LimitAt.Before(j.LimitAt.Add(-limitWindow)) || !j.ResetAt.After(o.LimitAt) {

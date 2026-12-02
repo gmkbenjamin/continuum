@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-var Version = "0.20.1"
+var Version = "0.20.2"
 
 // Location says where an agent is running so input can be delivered to it
 // without focusing any window.
@@ -63,6 +63,7 @@ const (
 // Event is something an observer saw. Hooks, transcript tailers, the PTY
 // wrapper and the pane scanner all produce events; the daemon consumes them.
 type Event struct {
+	ControlKeys    []string  `json:"control_keys,omitempty"` // Exact job keys for a named CLI control.
 	ID             string    `json:"id"`
 	Harness        string    `json:"harness"`
 	Kind           string    `json:"kind"`
@@ -139,6 +140,8 @@ type Job struct {
 	DeliveredVia    string    `json:"delivered_via,omitempty"`
 	// DeliveringAt: when the latest delivery attempt began.
 	DeliveringAt time.Time `json:"delivering_at,omitzero"`
+	// DeliveryInFlight is saved before delivery starts and cleared once its outcome is known.
+	DeliveryInFlight bool `json:"delivery_in_flight,omitempty"`
 	// TurnFailed: the resumed turn failed right away with this error (not a
 	// limit or an outage, which schedule a resume of their own).
 	TurnFailed   string    `json:"turn_failed,omitempty"`

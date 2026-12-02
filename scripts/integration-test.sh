@@ -6,15 +6,48 @@
 # Uses an isolated CONTINUUM_HOME and never touches real agent settings.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-WORK=${WORK:-$(mktemp -d "${TMPDIR:-/tmp}/continuum-it.XXXXXX")}
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/continuum-it.XXXXXX") || exit 1
+TEST_SESSION="continuum-it-${WORK##*.}"
 export CONTINUUM_HOME="$WORK/home"
 export CONTINUUM_BIN="$WORK/continuum"
-# The test's own tmux server: the pane scanner watches only this one, never
-# yours.
-IT_TMUX_SOCKET="${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)/continuum-it"
 FAKE="$ROOT/scripts/fake-agent.sh"
+have() { command -v "$1" >/dev/null 2>&1; }
+
+cleanup() {
+  if [ -n "${DAEMON_PID:-}" ]; then
+    kill "$DAEMON_PID" 2>/dev/null
+    wait "$DAEMON_PID" 2>/dev/null
+  fi
+  if [ -n "${WRAP_PID:-}" ]; then
+    kill "$WRAP_PID" 2>/dev/null
+    wait "$WRAP_PID" 2>/dev/null
+  fi
+  if have herdr; then
+    herdr session stop "$TEST_SESSION" >/dev/null 2>&1
+    herdr session delete "$TEST_SESSION" >/dev/null 2>&1
+    if [ -n "${HERDR_PID:-}" ]; then
+      kill "$HERDR_PID" 2>/dev/null
+      wait "$HERDR_PID" 2>/dev/null
+    fi
+  fi
+  [ -n "${IT_TMUX_SOCKET:-}" ] && have tmux && tmux -S "$IT_TMUX_SOCKET" kill-server 2>/dev/null
+  have screen && screen -S "$TEST_SESSION" -X quit >/dev/null 2>&1
+  if [ -n "${IT_ZELLIJ_SOCKET_DIR:-}" ]; then
+    zellij delete-session --force "$TEST_SESSION" >/dev/null 2>&1
+  fi
+  [ -n "${REX_IT:-}" ] && rex kill "$REX_IT" >/dev/null 2>&1
+  [ -n "${SOCKET_DIR:-}" ] && rm -rf -- "$SOCKET_DIR"
+  rm -rf -- "$WORK"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# Keep socket paths short and make the scanner use only the test's tmux server.
+SOCKET_DIR=$(mktemp -d /tmp/cont-mux.XXXXXX) || exit 1
+IT_TMUX_SOCKET="$SOCKET_DIR/tmux"
+
 mkdir -p "$CONTINUUM_HOME" "$WORK/claude/projects" "$WORK/codex/sessions" "$WORK/markers"
-chmod +x "$FAKE"
 
 (cd "$ROOT" && go build -o "$CONTINUUM_BIN" ./cmd/continuum) || exit 1
 # Stand-ins for Claude Code and Codex: real programs of those names, as the
@@ -28,6 +61,8 @@ cat > "$CONTINUUM_HOME/config.json" <<EOF
   "claude_home": "$WORK/claude",
   "codex_home": "$WORK/codex",
   "notify": false,
+  "keep_awake_hours": 0,
+  "autostart_daemon": false,
   "delay_after_reset_seconds": 1,
   "native_grace_seconds": {"claude": 0, "codex": 0},
   "strategies": ["wrapper", "multiplexer"],
@@ -38,11 +73,19 @@ cat > "$CONTINUUM_HOME/config.json" <<EOF
 }
 EOF
 
+if have zellij; then
+  IT_ZELLIJ_SOCKET_DIR="$SOCKET_DIR/zellij"
+  mkdir "$IT_ZELLIJ_SOCKET_DIR" || exit 1
+  export ZELLIJ_SOCKET_DIR="$IT_ZELLIJ_SOCKET_DIR"
+fi
+
+"$CONTINUUM_BIN" daemon >"$WORK/daemon.out" 2>&1 &
+DAEMON_PID=$!
+
 PROMPT_PREFIX="Your usage limit has reset"
 pass=0; fail=0; skipped=()
 declare -a NAMES=()
 
-have() { command -v "$1" >/dev/null 2>&1; }
 agent_cmd() { # harness session [event]
   # env -u: the fake agents must not inherit the pid of a real Claude session
   # running this script (Continuum would rightly refuse to touch it).
@@ -50,66 +93,64 @@ agent_cmd() { # harness session [event]
     "$CONTINUUM_HOME" "$CONTINUUM_BIN" "$WORK/bin/$1" "$2" "$WORK/markers/$2" "${3:-StopFailure}"
 }
 
-cleanup() {
-  have tmux && tmux -L continuum-it kill-server 2>/dev/null
-  have screen && screen -S continuum-it -X quit >/dev/null 2>&1
-  have zellij && zellij delete-session --force continuum-it >/dev/null 2>&1
-  have rex && [ -n "${REX_IT:-}" ] && rex kill "$REX_IT" >/dev/null 2>&1
-  have herdr && { herdr session stop continuum-it >/dev/null 2>&1; herdr session delete continuum-it >/dev/null 2>&1; }
-  [ -n "${WRAP_PID:-}" ] && { kill "$WRAP_PID" 2>/dev/null; wait "$WRAP_PID" 2>/dev/null; }
-  "$CONTINUUM_BIN" stop >/dev/null 2>&1
-  # Anything still running from this test's directory (e.g. screen's children).
-  pkill -f "$WORK" 2>/dev/null
-}
-trap cleanup EXIT
-
 # --- tmux (detached session, never attached: the "minimised window" case) ---
 if have tmux; then
-  tmux -L continuum-it new-session -d -s it -x 160 -y 40 "$(agent_cmd claude it-tmux StopFailure)"
+  tmux -S "$IT_TMUX_SOCKET" new-session -d -s it -x 160 -y 40 "$(agent_cmd claude it-tmux StopFailure)"
   NAMES+=(it-tmux)
 else skipped+=(tmux); fi
 
 # --- safety: an approval menu is open, Continuum must NOT type into it ---
 if have tmux; then
-  tmux -L continuum-it new-window -d -t it "FAKE_DIALOG=1 $(agent_cmd codex it-dialog)"
+  tmux -S "$IT_TMUX_SOCKET" new-window -d -t it "FAKE_DIALOG=1 $(agent_cmd codex it-dialog)"
 fi
 
 # --- safety: the agent quit after its limit and another program now runs in
 # the pane (the old screen still shows the agent): Continuum must NOT type ---
 if have tmux; then
-  tmux -L continuum-it new-window -d -t it "FAKE_EXIT=1 $(agent_cmd claude it-exited); exec cat > $WORK/typed-into-cat"
+  tmux -S "$IT_TMUX_SOCKET" new-window -d -t it "FAKE_EXIT=1 $(agent_cmd claude it-exited); exec cat > $(printf %q "$WORK/typed-into-cat")"
 fi
 
 # --- GNU screen (detached) ---
 if have screen; then
-  screen -dmS continuum-it bash -c "$(agent_cmd codex it-screen)"
+  screen -dmS "$TEST_SESSION" bash -c "$(agent_cmd codex it-screen)"
   NAMES+=(it-screen)
 else skipped+=(screen); fi
 
 # --- zellij (background session) ---
 if have zellij; then
-  zellij attach --create-background continuum-it >/dev/null 2>&1
-  sleep 1
-  zellij --session continuum-it run --name it -- bash -c "$(agent_cmd codex it-zellij)" >/dev/null 2>&1
-  NAMES+=(it-zellij)
+  printf 'show_startup_tips false\nshow_release_notes false\n' >"$WORK/zellij.kdl"
+  if zellij --config "$WORK/zellij.kdl" attach --create-background "$TEST_SESSION" \
+    -- bash -c "$(agent_cmd codex it-zellij)" >/dev/null; then
+    NAMES+=(it-zellij)
+  else
+    echo "Could not start the zellij fixture"
+    fail=$((fail + 1))
+  fi
 else skipped+=(zellij); fi
 
 # --- herdr (isolated named session, headless server) ---
 if have herdr; then
-  (herdr --session continuum-it server >/dev/null 2>&1 &)
+  if have tmux; then
+    # A daemon launched inside an AI agent would make its fake agents nested.
+    tmux -S "$IT_TMUX_SOCKET" new-window -d -t it \
+      "exec env -u TMUX -u TMUX_PANE herdr --session $(printf %q "$TEST_SESSION") server"
+  else
+    herdr --session "$TEST_SESSION" server >/dev/null 2>&1 &
+    HERDR_PID=$!
+  fi
   sleep 1.5
-  pane=$(herdr --session continuum-it workspace create --cwd "$WORK" --no-focus 2>/dev/null |
+  pane=$(herdr --session "$TEST_SESSION" workspace create --cwd "$WORK" --no-focus 2>/dev/null |
     python3 -c 'import json,sys; print(json.load(sys.stdin)["result"]["root_pane"]["pane_id"])' 2>/dev/null)
   if [ -n "$pane" ]; then
     sleep 1
-    herdr --session continuum-it pane run "$pane" "$(agent_cmd codex it-herdr)" >/dev/null
+    herdr --session "$TEST_SESSION" pane run "$pane" "$(agent_cmd codex it-herdr)" >/dev/null
     NAMES+=(it-herdr)
   else skipped+=(herdr); fi
 else skipped+=(herdr); fi
 
 # --- Rex (separate session, not focused) ---
 if have rex && rex whoami >/dev/null 2>&1; then
-  REX_IT=$(rex new continuum-it --json -- bash -c "$(agent_cmd claude it-rex StopFailure)" 2>/dev/null |
+  REX_IT=$(rex new "$TEST_SESSION" --json -- bash -c "$(agent_cmd claude it-rex StopFailure)" 2>/dev/null |
     python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("session_id") or d.get("id") or d.get("session",{}).get("session_id",""))' 2>/dev/null)
   [ -n "$REX_IT" ] && NAMES+=(it-rex) || skipped+=(rex)
 else skipped+=(rex); fi
@@ -131,7 +172,7 @@ process.stdin.on('data', d => {
   if (i >= 0) { fs.writeFileSync(marker, 'RESUMED: ' + buf.slice(0, i) + '\n'); setTimeout(() => process.exit(0), 120000); }
 });
 JS
-  tmux -L continuum-it new-session -d -s it-node -x 160 -y 40 "node $GEM/index.js $WORK/markers/it-node"
+  tmux -S "$IT_TMUX_SOCKET" new-session -d -s it-node -x 160 -y 40 "node $(printf %q "$GEM/index.js") $(printf %q "$WORK/markers/it-node")"
   NAMES+=(it-node)
 else skipped+=(node-agent); fi
 
@@ -193,10 +234,10 @@ if have tmux; then
   STALE_SINCE=$(date -u -v-2M +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '-2 min' +%Y-%m-%dT%H:%M:%SZ)
   stale_env() { printf 'env -u CLAUDE_PID -u CLAUDECODE -u CONTINUUM_WRAPPER_ID CONTINUUM_HOME=%q CONTINUUM_BIN=%q FAKE_PID=1 FAKE_REGISTRY=%q' \
     "$CONTINUUM_HOME" "$CONTINUUM_BIN" "$WORK/claude/sessions"; }
-  tmux -L continuum-it new-window -d -t it \
+  tmux -S "$IT_TMUX_SOCKET" new-window -d -t it \
     "cd $(printf %q "$WORK") && $(stale_env) FAKE_SINCE=$STALE_SINCE FAKE_MSG=$(printf %q "You've hit your usage limit. Try again in 20 seconds.") $(printf %q "$CONTINUUM_BIN") run --harness claude -- $(printf %q "$WORK/bin/claude") it-stale $(printf %q "$WORK/markers/it-stale")"
   sleep 2
-  tmux -L continuum-it new-window -d -t it \
+  tmux -S "$IT_TMUX_SOCKET" new-window -d -t it \
     "cd $(printf %q "$WORK") && $(stale_env) FAKE_END=1 $(printf %q "$WORK/bin/claude") it-stale $(printf %q "$WORK/markers/it-stale-b"); sleep 60"
   # B's exit recorded before A's resume comes due (A's limit is 20s long).
   for _ in $(seq 1 15); do
@@ -227,10 +268,10 @@ fi
 # its reset Continuum must find which conversation A's pane holds, see that A
 # is an out-of-date copy of it, and hold. ---
 if have tmux; then
-  tmux -L continuum-it new-window -d -t it \
+  tmux -S "$IT_TMUX_SOCKET" new-window -d -t it \
     "cd $(printf %q "$WORK") && $(stale_env) FAKE_SINCE=$STALE_SINCE FAKE_MSG=$(printf %q "You've hit your usage limit. Try again in 20 seconds.") $(printf %q "$CONTINUUM_BIN") run --harness claude -- $(printf %q "$WORK/bin/claude") it-stale2 $(printf %q "$WORK/markers/it-stale2") none"
   sleep 2
-  tmux -L continuum-it new-window -d -t it \
+  tmux -S "$IT_TMUX_SOCKET" new-window -d -t it \
     "cd $(printf %q "$WORK") && $(stale_env) FAKE_END=1 $(printf %q "$WORK/bin/claude") it-stale2 $(printf %q "$WORK/markers/it-stale2-b") Stop; sleep 60"
   held2() {
     "$CONTINUUM_BIN" list --json | python3 -c 'import json,sys; sys.exit(0 if any(j.get("session_id")=="it-stale2" and "out-of-date copy" in (j.get("result") or "") for j in json.load(sys.stdin)) else 1)'
@@ -257,7 +298,7 @@ fi
 echo
 "$CONTINUUM_BIN" list --all
 if [ $fail -gt 0 ]; then
-  echo; echo "--- daemon log ---"; tail -40 "$CONTINUUM_HOME/daemon.log"
+  echo; echo "--- daemon log ---"; tail -40 "$CONTINUUM_HOME/daemon.log" "$WORK/daemon.out"
   echo "--- history ---"; cat "$CONTINUUM_HOME/history.jsonl"
 fi
 echo

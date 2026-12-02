@@ -3,6 +3,7 @@
 package proc
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -14,7 +15,10 @@ func Exec(argv []string) error {
 	if err != nil {
 		return err
 	}
-	cmd := exec.Command(path, argv[1:]...)
+	cmd, err := newCommand(context.Background(), path, argv[1:]...)
+	if err != nil {
+		return err
+	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	err = cmd.Run()
 	var ee *exec.ExitError

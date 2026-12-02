@@ -73,7 +73,8 @@ func (d *Daemon) pollOpenCode(now time.Time) error {
 			}
 		}
 		if ev.Kind == "" {
-			if j == nil || j.State != core.StatePending {
+			if j == nil || (j.State != core.StatePending &&
+				(j.State != core.StateNeedsUser || last.Type != "idle" || last.Outcome != "succeeded")) {
 				continue
 			}
 			ev.Kind = core.KindActivity

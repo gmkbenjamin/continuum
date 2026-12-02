@@ -2,6 +2,15 @@
 
 All notable changes to Continuum. Versions follow [Semantic Versioning](https://semver.org).
 
+## [0.20.2] - 2026-12-02
+
+- Hold interrupted deliveries for manual review and keep spool events until their state is saved.
+- Pause scheduled resumes when Continuum or the agent is disabled, or when settings cannot be read.
+- Check which conversation a wrapper holds before delivery. Preserve billing holds when merging duplicate stall reports.
+- Support Windows batch shims in native resume commands. Run CI on macOS, Linux and Windows on amd64 and arm64.
+- Fix reset parsing for past times marked “today” and zero countdowns. Keep reset times separate for different quota buckets.
+- Clear resolved OpenCode alerts, target the exact job in CLI controls, and isolate integration test files and processes.
+
 ## [0.20.1] - 2026-12-01
 
 ### Added

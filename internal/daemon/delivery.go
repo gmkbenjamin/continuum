@@ -24,14 +24,15 @@ func (d *Daemon) runDue() bool {
 	now := d.Now()
 	saved := false
 	for _, j := range store.SortedJobs(d.Jobs) {
-		if j.State != core.StatePending || j.DueAt.After(now) {
+		if j.State != core.StatePending || j.DueAt.After(now) || !d.resumeEnabled(j.Harness) || d.Jobs[j.Key] != j {
 			continue
 		}
 		d.runJob(j)
-		// Persist immediately after each job so a crash mid-loop cannot leave a
-		// delivered job pending on disk and trigger a duplicate turn on restart.
+		// Checkpoint each attempt's outcome before moving on to the next job.
 		if d.dirty {
-			d.save()
+			if !d.save() {
+				break
+			}
 			saved = true
 		}
 	}
@@ -71,7 +72,7 @@ func (d *Daemon) runJob(j *core.Job) {
 		return
 	}
 	d.debugf("%s: due (attempt %d, reset %s, limit at %s); checking", j.Key, j.Attempts+1, j.ResetAt.Local().Format("15:04"), j.LimitAt.Local().Format("15:04"))
-	if !d.adoptPaneSession(j) {
+	if !d.adoptPaneSession(j) || !d.resumeEnabled(j.Harness) {
 		return
 	}
 	if d.sessionActiveSince(j) {
@@ -92,6 +93,10 @@ func (d *Daemon) runJob(j *core.Job) {
 		}
 	}
 	DriverFor(j.Harness).SanitizeJob(j, sess)
+	movedOn := d.wrapperMovedOn(j.Location, j.SessionID)
+	if movedOn {
+		j.Location, j.PID = nil, 0
+	}
 	if j.SessionID != "" && (j.Location == nil || (j.Location.Kind == "wrapper" && !deliver.WrapperAlive(d.Paths, j.Location.Target))) {
 		if w, ok := d.boundWrapper(j.Harness, j.SessionID); ok {
 			j.Location = &core.Location{Kind: "wrapper", Target: w.ID}
@@ -156,6 +161,10 @@ func (d *Daemon) runJob(j *core.Job) {
 			d.debugf("%s: found its pane from the agent's environment: %s", j.Key, loc.String())
 		}
 	}
+	if movedOn && j.Location == nil || d.wrapperMovedOn(j.Location, j.SessionID) {
+		d.skip(j, "the wrapper moved on to another conversation")
+		return
+	}
 	sessEnded := sess != nil && sess.Ended
 	liveClosed := st != nil && st.Checked && !st.Open && (st.Authoritative || st.Source == "pid")
 	if j.Location == nil && !sessEnded && !liveClosed && !ambiguousProcess {
@@ -182,6 +191,7 @@ func (d *Daemon) runJob(j *core.Job) {
 	if j.Location != nil && j.Location.Kind != "" {
 		for _, o := range d.Jobs {
 			if o != j && o.State == core.StateDelivered && o.Location != nil &&
+				(j.SessionID == "" || o.SessionID == "" || o.SessionID == j.SessionID && o.Harness == j.Harness) &&
 				o.Location.String() == j.Location.String() && o.DeliveredAt.After(j.LimitAt.Add(-time.Minute)) {
 				d.skip(j, "already resumed through "+o.Key)
 				return
@@ -203,8 +213,15 @@ func (d *Daemon) runJob(j *core.Job) {
 		DryRun: d.Config.DryRun, Strategies: strategies, Log: d.debugf, Live: st,
 	}
 	d.debugf("%s: delivering through %s (location %s)", j.Key, strings.Join(strategies, " → "), j.Location.String())
-	j.DeliveringAt = d.Now()
+	started := j.DeliveringAt
+	j.DeliveringAt, j.DeliveryInFlight = d.Now(), true
+	if !d.saveState(d.Paths.Jobs, d.Jobs) {
+		j.DeliveringAt, j.DeliveryInFlight = started, false
+		j.DueAt = d.Now().Add(d.Config.Poll())
+		return
+	}
 	res, err := d.DeliverFn(opts, j)
+	j.DeliveryInFlight = false
 	now := d.Now()
 	j.UpdatedAt = now
 	switch {

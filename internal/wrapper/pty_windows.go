@@ -6,16 +6,16 @@ import (
 	"errors"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 	"unicode/utf16"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/term"
+
+	"github.com/continuum-dev/continuum/internal/proc"
 )
 
 var procUpdateProcThreadAttribute = windows.NewLazySystemDLL("kernel32.dll").NewProc("UpdateProcThreadAttribute")
@@ -94,16 +94,16 @@ func start(argv []string, env []string, cols, rows int) (ptyProcess, error) {
 		return nil, err
 	}
 	comspec := ""
-	if ext := filepath.Ext(path); strings.EqualFold(ext, ".cmd") || strings.EqualFold(ext, ".bat") {
-		comspec = os.Getenv("ComSpec")
-		if comspec == "" {
-			comspec = "cmd.exe"
-		}
-		if cs, err := exec.LookPath(comspec); err == nil {
-			comspec = cs
+	if proc.IsWindowsBatch(path) {
+		comspec, err = proc.WindowsCommandShell()
+		if err != nil {
+			return nil, err
 		}
 	}
-	cmdline := buildCommandLine(path, argv, comspec)
+	cmdline, err := proc.WindowsCommandLine(path, argv, comspec)
+	if err != nil {
+		return nil, err
+	}
 	cmd16, err := windows.UTF16PtrFromString(cmdline)
 	if err != nil {
 		return nil, err
@@ -122,28 +122,6 @@ func start(argv []string, env []string, cols, rows int) (ptyProcess, error) {
 		outRead: os.NewFile(uintptr(outRead), "conpty-out"),
 		process: pi.Process,
 	}, nil
-}
-
-func buildCommandLine(path string, argv []string, comspec string) string {
-	inner := makeCmdLine(append([]string{path}, argv[1:]...))
-	if ext := filepath.Ext(path); strings.EqualFold(ext, ".cmd") || strings.EqualFold(ext, ".bat") {
-		if comspec == "" {
-			comspec = "cmd.exe"
-		}
-		// cmd.exe /d /s /c "..." strips only the outermost quotes around the
-		// command string. Passing that string through syscall.EscapeArg would
-		// escape internal quotes and break paths/args that contain spaces.
-		return syscall.EscapeArg(comspec) + ` /d /s /c "` + inner + `"`
-	}
-	return inner
-}
-
-func makeCmdLine(args []string) string {
-	parts := make([]string, len(args))
-	for i, a := range args {
-		parts[i] = syscall.EscapeArg(a)
-	}
-	return strings.Join(parts, " ")
 }
 
 func envKey(kv string) (string, bool) {

@@ -9,25 +9,28 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        include:
+          - { os: ubuntu-24.04, arch: amd64 }
+          - { os: ubuntu-24.04-arm, arch: arm64 }
+          - { os: macos-15-intel, arch: amd64 }
+          - { os: macos-latest, arch: arm64 }
+          - { os: windows-latest, arch: amd64 }
+          - { os: windows-11-arm, arch: arm64 }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version: stable
+          architecture: ${{ matrix.arch }}
       - run: go build ./...
       - run: go test ./...
-
-  integration:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version: stable
-      - run: sudo apt-get update && sudo apt-get install -y tmux screen
-      - run: scripts/integration-test.sh
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y tmux screen
+      - if: runner.os == 'macOS'
+        run: command -v tmux || brew install tmux
+      - if: runner.os != 'Windows'
+        run: scripts/integration-test.sh
 
   dist:
     runs-on: ubuntu-latest
@@ -36,8 +39,8 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: stable
-      - run: make dist
+      - run: DIST_DIR="$RUNNER_TEMP/continuum-dist" scripts/build-all.sh
       - uses: actions/upload-artifact@v4
         with:
           name: continuum
-          path: dist/
+          path: ${{ runner.temp }}/continuum-dist/

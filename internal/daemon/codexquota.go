@@ -15,6 +15,7 @@ import (
 
 	"github.com/continuum-dev/continuum/internal/core"
 	"github.com/continuum-dev/continuum/internal/deliver"
+	"github.com/continuum-dev/continuum/internal/proc"
 )
 
 const codexQuotaInterval = time.Minute
@@ -190,7 +191,7 @@ func readCodexQuota(bin, home string) (codexQuotaSnapshot, error) {
 	var snapshot codexQuotaSnapshot
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	cmd, err := deliver.AgentCommand(ctx, bin, "app-server", "--listen", "stdio://")
+	cmd, err := proc.CommandContext(ctx, bin, "app-server", "--listen", "stdio://")
 	if err != nil {
 		return snapshot, err
 	}

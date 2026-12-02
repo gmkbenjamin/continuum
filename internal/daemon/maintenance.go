@@ -59,7 +59,7 @@ func (d *Daemon) wrapperStarted(ev core.Event) {
 			inst.PID = info.PID
 		}
 	}
-	if inst.ActiveSessionID == "" {
+	if inst.ActiveSessionID == "" && inst.ActiveSessionAt.IsZero() {
 		if id := WrapperResumeSessionID(inst.Harness, inst.Argv); id != "" {
 			inst.ActiveSessionID = id
 		}
@@ -182,7 +182,7 @@ func (d *Daemon) reconcileInstances() {
 		}
 		if len(inst.Argv) == 0 && len(w.Argv) > 0 {
 			inst.Argv, changed = w.Argv, true
-			if inst.ActiveSessionID == "" {
+			if inst.ActiveSessionID == "" && inst.ActiveSessionAt.IsZero() {
 				if id := WrapperResumeSessionID(w.Harness, w.Argv); id != "" {
 					inst.ActiveSessionID = id
 				}
@@ -533,11 +533,14 @@ func (d *Daemon) keepAwake() {
 
 func (d *Daemon) wantAwake() (bool, string) {
 	horizon := d.Config.KeepAwake()
-	if horizon <= 0 || d.Config.DryRun {
+	if horizon <= 0 || d.Config.DryRun || d.settingsUnreadable || !d.Config.IsEnabled() {
 		return false, ""
 	}
 	now := d.Now()
 	for _, j := range d.Jobs {
+		if !d.Config.HarnessEnabled(j.Harness) {
+			continue
+		}
 		switch j.State {
 		case core.StatePending:
 			// A session held open in a desktop app waits for the user, who

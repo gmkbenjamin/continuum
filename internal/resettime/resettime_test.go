@@ -44,6 +44,8 @@ func TestParse(t *testing.T) {
 		{"epoch field", `{"error":"rate_limit","resets_at": 1793742179}`, time.Unix(1793742179, 0)},
 		{"weekday", "Weekly limit reached, resets Monday 9am", time.Date(2026, 11, 16, 9, 0, 0, 0, syd)},
 		{"tomorrow", "Your quota resets tomorrow at 7am", time.Date(2026, 11, 12, 7, 0, 0, 0, syd)},
+		{"earlier today", "Your quota resets today at 7am", time.Date(2026, 11, 11, 7, 0, 0, 0, syd)},
+		{"zero countdown", "Try again in 00:00:00", ref},
 		{"utc word", "usage limit reached · resets 6pm (UTC)", time.Date(2026, 11, 10, 18, 0, 0, 0, time.UTC).Add(24 * time.Hour)},
 	}
 	for _, c := range cases {

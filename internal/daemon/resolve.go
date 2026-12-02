@@ -59,8 +59,8 @@ func looksLikeSessionID(s string) bool {
 //
 // Both the daemon and the CLI call this function so they share one source of
 // truth for which live wrapper owns which conversation:
-//  1. Explicit argv resume (`codex resume <id>`, `claude --resume <id>`).
-//  2. Tracked Instance.ActiveSessionID from live wrapper hooks.
+//  1. Tracked Instance.ActiveSessionID from live wrapper hooks.
+//  2. Explicit argv resume (`codex resume <id>`, `claude --resume <id>`).
 //  3. Explicit hook-recorded live wrapper locations on sessions (marking those
 //     wrappers claimed so another session cannot also bind to them).
 //  4. Unique directory binding for harnesses without an authoritative live
@@ -91,36 +91,35 @@ func ResolveWrapperBindings(
 	bindings := map[string]deliver.WrapperInfo{}
 	claimed := map[string]bool{}
 
-	// 1. Exact resume target from wrapper argv.
+	// 1. The active conversation can change after the wrapper starts.
 	for _, w := range wrappers {
-		if id := WrapperResumeSessionID(w.Harness, w.Argv); id != "" {
-			key := store.SessionKey(w.Harness, id)
-			if _, exists := sessions[key]; exists {
-				bindings[key] = w
-				claimed[w.ID] = true
-			}
-		}
-	}
-
-	// 2. Tracked wrapper instance's active conversation (from hooks).
-	for _, w := range wrappers {
-		if claimed[w.ID] || instances == nil {
-			continue
-		}
 		inst := instances[w.ID]
-		if inst == nil || inst.ActiveSessionID == "" {
+		if inst == nil || inst.ActiveSessionID == "" && inst.ActiveSessionAt.IsZero() {
 			continue
 		}
+		claimed[w.ID] = true
 		key := store.SessionKey(w.Harness, inst.ActiveSessionID)
 		s := sessions[key]
-		if s == nil || s.Ended || DriverFor(s.Harness).IgnoreTranscript(s.TranscriptPath) {
+		if s == nil || DriverFor(s.Harness).IgnoreTranscript(s.TranscriptPath) {
 			continue
 		}
 		if _, already := bindings[key]; already {
 			continue
 		}
 		bindings[key] = w
-		claimed[w.ID] = true
+	}
+
+	// 2. Exact resume target from wrapper argv when no later state is known.
+	for _, w := range wrappers {
+		if id := WrapperResumeSessionID(w.Harness, w.Argv); !claimed[w.ID] && id != "" {
+			claimed[w.ID] = true
+			key := store.SessionKey(w.Harness, id)
+			if _, exists := sessions[key]; exists {
+				if _, bound := bindings[key]; !bound {
+					bindings[key] = w
+				}
+			}
+		}
 	}
 
 	// 3. Sessions already explicitly pointing at a live wrapper claim it.
@@ -150,7 +149,7 @@ func ResolveWrapperBindings(
 		claimed[wid] = true
 	}
 
-	// 3. Unique directory binding for unclaimed wrappers.
+	// 4. Unique directory binding for unclaimed wrappers.
 	for _, w := range wrappers {
 		if claimed[w.ID] || w.Cwd == "" {
 			continue
@@ -213,6 +212,14 @@ func ResolveWrapperBindings(
 	}
 
 	return bindings
+}
+
+func (d *Daemon) wrapperMovedOn(loc *core.Location, sessionID string) bool {
+	if loc == nil || loc.Kind != "wrapper" || sessionID == "" {
+		return false
+	}
+	inst := d.Instances[loc.Target]
+	return inst != nil && (inst.ActiveSessionID != "" || !inst.ActiveSessionAt.IsZero()) && inst.ActiveSessionID != sessionID
 }
 
 func countHarnessProcsInDir(h *rules.Harness, cleanDir string, procs []proc.Process, cwdFn func(int) string) int {
