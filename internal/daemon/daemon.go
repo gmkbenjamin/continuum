@@ -556,7 +556,7 @@ func (d *Daemon) control(cmd string, keys ...string) {
 		}
 		switch action {
 		case "cancel":
-			if j.State != core.StatePending {
+			if !j.CanCancel() || (sel == "all" && j.State != core.StatePending) {
 				continue
 			}
 			markJobCancelled(j, "cancelled by you", now)

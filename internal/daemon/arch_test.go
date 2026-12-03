@@ -628,7 +628,7 @@ func TestSnapshotCountsConfirmedOpenSessions(t *testing.T) {
 	finder := &live.Finder{
 		Run: func(_ time.Duration, args ...string) (string, error) {
 			if args[1] == "agents" {
-				return `[{"sessionId":"dormant","kind":"BG"}]`, nil
+				return `[{"sessionId":"dormant","kind":"BG"},{"sessionId":"mixed","kind":"BG"},{"sessionId":"mixed","kind":"interactive"}]`, nil
 			}
 			return `{"sessions":[{"sessionId":"muse-live","openedBy":"tui"}]}`, nil
 		},
@@ -642,11 +642,14 @@ func TestSnapshotCountsConfirmedOpenSessions(t *testing.T) {
 		Cwd: func(int) string { return "/work" },
 	}
 	snap := buildSnapshot(d.Paths, d.Config, d.Rules, d.Sessions, d.Jobs, d.Instances, d.Compat, h.now, finder)
-	if len(snap.Sessions) != 6 {
-		t.Fatalf("expected six sessions, got %+v", snap.Sessions)
+	if len(snap.Sessions) != 7 {
+		t.Fatalf("expected seven sessions, got %+v", snap.Sessions)
 	}
 	for _, s := range snap.Sessions {
-		open := s.ID == "current" || s.ID == "muse-live"
+		open := s.ID == "current" || s.ID == "muse-live" || s.ID == "mixed"
+		if s.ID == "mixed" && (len(s.Copies) != 1 || s.Copies[0].Open) {
+			t.Fatalf("expected the dormant entry as a copy: %+v", s)
+		}
 		checked := open || s.ID == "dormant"
 		if s.Open != open || s.Checked != checked || (s.Location != nil) != (s.ID == "current") {
 			t.Errorf("incorrect session evidence: %+v", s)

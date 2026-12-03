@@ -2,6 +2,13 @@
 
 All notable changes to Continuum. Versions follow [Semantic Versioning](https://semver.org).
 
+## [0.20.4] - 2026-12-04
+
+- Count each confirmed conversation once in `continuum status`. Show terminals awaiting a conversation ID separately.
+- Keep scheduled retries and live alerts visible in the default status and resume lists. Use `--all` to inspect parked resumes for closed or unconfirmed sessions.
+- Cancel one or more named pending or parked resumes with `continuum cancel ID [ID ...]`. All selectors are checked before any cancellation. `cancel all` still targets pending retries.
+- Keep a cancelled manual or billing hold from being scheduled again when its terminal redraws the same notice.
+
 ## [0.20.3] - 2026-12-04
 
 - Recognize Codex provider token-rate errors in rollouts and terminal output. Wait two minutes before the first retry by default, then back off on repeated failures.

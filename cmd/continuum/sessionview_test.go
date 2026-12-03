@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/continuum-dev/continuum/internal/core"
+	"github.com/continuum-dev/continuum/internal/daemon"
 	"github.com/continuum-dev/continuum/internal/messages"
 	"github.com/continuum-dev/continuum/internal/rules"
 	"github.com/continuum-dev/continuum/internal/scope"
@@ -76,6 +78,135 @@ func TestSessionWhere(t *testing.T) {
 	}
 }
 
+func TestStatusCountsConversationsAndHidesParkedClosedJobs(t *testing.T) {
+	sandboxHome(t)
+	p := core.GetPaths()
+	if err := p.Ensure(); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := store.Lock(p.Lock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	now := time.Now()
+	snap := daemon.Snapshot{DaemonPID: os.Getpid(), TrackClosedSessions: true}
+	jobs := map[string]*core.Job{}
+	for i := 0; i < 8; i++ {
+		id, state := fmt.Sprintf("held-%d", i), core.StateNeedsUser
+		if i < 3 {
+			id, state = fmt.Sprintf("retry-%d", i), core.StatePending
+		}
+		key := store.SessionKey("codex", id)
+		jobs[key] = &core.Job{Key: key, Harness: "codex", SessionID: id, State: state,
+			Kind: core.KindUsageLimit, Result: "delivery unconfirmed", DueAt: now.Add(time.Hour)}
+		snap.Sessions = append(snap.Sessions, daemon.SnapshotSession{
+			ID: id, Harness: "codex", LastSeen: now, Checked: i%2 == 0,
+		})
+	}
+	if err := store.SaveJSON(p.Jobs, jobs); err != nil {
+		t.Fatal(err)
+	}
+	publish := func() {
+		t.Helper()
+		snap.GeneratedAt = time.Now()
+		if err := daemon.SaveSnapshot(p, snap); err != nil {
+			t.Fatal(err)
+		}
+	}
+	status := func(args ...string) string {
+		t.Helper()
+		return capture(t, func() {
+			if err := cmdStatus(args); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	publish()
+	out := status()
+	if !strings.Contains(out, "0 confirmed open, 3 listed") || strings.Contains(out, "held-") || strings.Contains(out, "Other resumes:") {
+		t.Fatalf("default status with all conversations closed:\n%s", out)
+	}
+	all := status("--all")
+	if !strings.Contains(all, "0 confirmed open, 8 listed") || !strings.Contains(all, "closed · needs you") || !strings.Contains(all, "open status unknown · needs you") {
+		t.Fatalf("expanded status missing parked jobs or their open state:\n%s", all)
+	}
+	list := func(args ...string) string {
+		t.Helper()
+		return capture(t, func() {
+			if err := cmdList(args); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	if out := list(); strings.Contains(out, "held-") || strings.Count(out, "pending") != 3 {
+		t.Fatalf("default list with no open conversations:\n%s", out)
+	}
+	if out := list("--all"); strings.Count(out, "needs_user") != 5 {
+		t.Fatalf("expanded list missing parked jobs:\n%s", out)
+	}
+
+	for i := 0; i < 4; i++ {
+		snap.Wrappers = append(snap.Wrappers, daemon.SnapshotWrapper{
+			ID: fmt.Sprintf("wrap-%d", i), Harness: "codex", Argv: []string{"codex", "resume"},
+		})
+	}
+	publish()
+	out = status()
+	sessions, terminals, found := strings.Cut(out, "Terminals without a confirmed session:")
+	if !found || !strings.Contains(sessions, "0 confirmed open, 3 listed") || strings.Contains(sessions, "wrap-") || strings.Count(terminals, "wrap-") != 4 {
+		t.Fatalf("unbound wrappers confused with sessions:\n%s", out)
+	}
+	// Reopening a parked conversation makes its attention row visible again.
+	snap.Sessions[3].Open = true
+	snap.Sessions[3].Location = &core.Location{Kind: "wrapper", Target: "wrap-0"}
+	publish()
+	out = status()
+	sessions, terminals, _ = strings.Cut(out, "Terminals without a confirmed session:")
+	if !strings.Contains(sessions, "1 confirmed open, 4 listed") || !strings.Contains(sessions, "held-3") ||
+		!strings.Contains(sessions, "needs you") || strings.Count(terminals, "wrap-") != 3 || strings.Contains(terminals, "wrap-0") {
+		t.Fatalf("status after a wrapper binds:\n%s", out)
+	}
+	var rows []sessionRow
+	if err := json.Unmarshal([]byte(status("--json")), &rows); err != nil {
+		t.Fatal(err)
+	}
+	var open, wrappers int
+	for _, row := range rows {
+		if row.Open {
+			open++
+			if row.ID != "held-3" || row.State != "needs_you" || row.Wrapper != "wrap-0" {
+				t.Fatalf("wrong confirmed conversation: %+v", row)
+			}
+		}
+		if row.ID == "" {
+			wrappers++
+			if row.Open || row.Wrapper == "" || row.State != "wrapper" {
+				t.Fatalf("wrong terminal metadata: %+v", row)
+			}
+		}
+	}
+	if len(rows) != 7 || open != 1 || wrappers != 3 {
+		t.Fatalf("expected 1 open, 3 pending, and 3 unbound terminals: %+v", rows)
+	}
+
+	// An agent detected only from its pane has no conversation row for its alert.
+	pane := &core.Job{Key: "aider@tmux:%2", Harness: "aider", State: core.StateNeedsUser,
+		Location: &core.Location{Kind: "tmux", Target: "%2"}, Result: "billing requires attention"}
+	jobs[pane.Key] = pane
+	if err := store.SaveJSON(p.Jobs, jobs); err != nil {
+		t.Fatal(err)
+	}
+	publish()
+	_, other, found := strings.Cut(status(), "Other resumes:")
+	if !found || !strings.Contains(other, pane.Key) || !strings.Contains(other, pane.Result) || strings.Contains(other, "held-") {
+		t.Fatalf("expected the standalone pane alert in Other resumes: %s", other)
+	}
+	if out := list(); !strings.Contains(out, pane.Key) || !strings.Contains(out, "held-3") || strings.Count(out, "needs_user") != 2 {
+		t.Fatalf("default list missing open session or pane alert:\n%s", out)
+	}
+}
+
 func TestSessionRowsWindowAndWrapperMessage(t *testing.T) {
 	sandboxHome(t)
 	p := core.GetPaths()
@@ -112,13 +243,13 @@ func TestSessionRowsWindowAndWrapperMessage(t *testing.T) {
 
 	// Default `continuum status` (window == 0) only lists open sessions and
 	// pending resumes, never closed sessions.
-	for _, r := range sessionRows(0) {
+	for _, r := range sessionRows(0, false) {
 		if r.ID == "recent-closed" || r.ID == "old-closed" {
 			t.Fatalf("status default window=0 should not include closed session %q", r.ID)
 		}
 	}
 
-	rows := sessionRows(12 * time.Hour)
+	rows := sessionRows(12*time.Hour, true)
 	var gotRecent, gotOld, gotWrapMsg bool
 	for _, r := range rows {
 		switch r.ID {

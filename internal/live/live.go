@@ -209,8 +209,12 @@ func (f *Finder) Lookup(h *rules.Harness, q Query) State {
 			// Only the agent's own list can name that process: the process
 			// scan's entry is a guess (it may fall back to any agent in the
 			// folder), so it never displaces a listed one.
-			if st.Session != nil && (q.PID <= 0 || s.PID != q.PID || st.Session.PID == q.PID || i >= listed) {
-				continue
+			if st.Session != nil {
+				openCopy := ls != nil && st.Session.Dormant(ls.BackgroundKinds) && !s.Dormant(ls.BackgroundKinds)
+				recorded := q.PID > 0 && s.PID == q.PID && st.Session.PID != q.PID
+				if i >= listed || (!openCopy && !recorded) {
+					continue
+				}
 			}
 			st.Open = true
 			st.Session = s

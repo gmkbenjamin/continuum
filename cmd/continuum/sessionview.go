@@ -27,7 +27,7 @@ type sessionRow struct {
 	ID       string    `json:"session_id"`
 	Name     string    `json:"name,omitempty"`
 	Folder   string    `json:"folder,omitempty"`
-	State    string    `json:"state"`  // short code: working, idle, waiting, limit, outage, resumed, needs_you, not_resuming, active, closed, not_running, copy, stale_copy (see `continuum status -h`)
+	State    string    `json:"state"`  // short code (see `continuum status -h`)
 	Detail   string    `json:"detail"` // human text for the STATE column
 	Where    string    `json:"where"`
 	Open     bool      `json:"open"`
@@ -43,9 +43,15 @@ type sessionRow struct {
 	harness string
 }
 
-// sessionRows lists open sessions, sessions seen within window, and any with
-// a resume pending or needing the user.
-func sessionRows(window time.Duration) []sessionRow {
+// A parked job has no retry scheduled. It is visible with its open session
+// or when the caller explicitly asks for parked jobs.
+func showResumeJob(j *core.Job, includeParked bool) bool {
+	return j != nil && (j.State == core.StatePending || includeParked && j.State == core.StateNeedsUser)
+}
+
+// sessionRows lists confirmed sessions, pending resumes, recent sessions within
+// window, and live wrappers. History and dismiss also include parked resumes.
+func sessionRows(window time.Duration, includeParked bool) []sessionRow {
 	p := core.GetPaths()
 	cfg, _ := core.LoadConfig(p.Config)
 	r, _ := rules.Cached(p.Rules)
@@ -57,9 +63,9 @@ func sessionRows(window time.Duration) []sessionRow {
 	snap := daemon.LoadOrBuildSnapshot(p, cfg, r, daemonRunning(p))
 	known := knownSessionsFromSnapshot(snap)
 	for _, s := range known {
-		j := jobs[s.Harness+":"+s.ID]
-		pendingish := cfg.ClosedSessionsTracked() && j != nil && (j.State == core.StatePending || j.State == core.StateNeedsUser)
-		if !s.Open && !pendingish && (window <= 0 || now.Sub(s.LastSeen) > window) {
+		j := jobs[store.SessionKey(s.Harness, s.ID)]
+		showJob := cfg.ClosedSessionsTracked() && showResumeJob(j, includeParked)
+		if !s.Open && !showJob && (window <= 0 || now.Sub(s.LastSeen) > window) {
 			continue
 		}
 		s.ResumesClosed = resumesClosed(r, cfg, s.Harness)
@@ -98,7 +104,7 @@ func sessionRows(window time.Duration) []sessionRow {
 func wrapperRows(wrappers []daemon.SnapshotWrapper, cfg core.Config, r *rules.Rules, sc scope.Scope, msgs *messages.Messages, jobs map[string]*core.Job, listed []sessionRow, now time.Time) []sessionRow {
 	seen := map[string]bool{}
 	for _, row := range listed {
-		if row.Wrapper != "" {
+		if row.Open && row.Wrapper != "" {
 			seen[row.Wrapper] = true
 		}
 	}
@@ -110,9 +116,9 @@ func wrapperRows(wrappers []daemon.SnapshotWrapper, cfg core.Config, r *rules.Ru
 		loc := &core.Location{Kind: "wrapper", Target: w.ID}
 		probe := &core.Job{Harness: w.Harness, Cwd: w.Cwd, Location: loc}
 		covered, _ := sc.Covers(probe)
-		row := sessionRow{Agent: w.Harness, harness: w.Harness, Folder: w.Cwd, Open: true, Covered: covered,
+		row := sessionRow{Agent: w.Harness, harness: w.Harness, Folder: w.Cwd, Covered: covered,
 			Message: msgs.Resolve(probe, false, cfg, r).Source, LastSeen: w.Started, Wrapper: w.ID,
-			State: "active", Detail: "open (in Continuum's wrapper)"}
+			State: "wrapper", Detail: "terminal running · session unconfirmed"}
 		if h := r.Harness(w.Harness); h != nil && h.DisplayName != "" {
 			row.Agent = h.DisplayName
 		}
@@ -200,7 +206,14 @@ func sessionState(s knownSession, j *core.Job, covered bool, now time.Time) (str
 		}
 		return "limit", "limit reset · waiting until Continuum can type into it"
 	case daemon.PhaseNeedsUser:
-		return "needs_you", "needs you: " + clip(firstLineOf(j.Result), 60)
+		detail := "needs you: " + clip(firstLineOf(j.Result), 60)
+		if !s.Open {
+			if s.Checked {
+				return "needs_you", "closed · " + detail
+			}
+			return "needs_you", "open status unknown · " + detail
+		}
+		return "needs_you", detail
 	case daemon.PhaseIgnored:
 		if now.Sub(j.UpdatedAt) < 24*time.Hour && !(s.Live && strings.EqualFold(s.Status, "busy")) {
 			return "not_resuming", "usage limit · not resuming (" + map[bool]string{true: "excluded", false: "not chosen"}[strings.HasPrefix(j.Result, "excluded")] + ")"
@@ -304,9 +317,34 @@ func sessionWhere(s knownSession, r *rules.Rules) string {
 	return "-"
 }
 
-func printSessionTable(w io.Writer, rows []sessionRow, withMessage bool) {
+func printSessionTables(w io.Writer, rows []sessionRow, withMessage bool) {
+	var sessions, terminals []sessionRow
+	open := make(map[string]bool)
+	for _, row := range rows {
+		if row.ID == "" {
+			terminals = append(terminals, row)
+			continue
+		}
+		sessions = append(sessions, row)
+		if row.Open {
+			open[store.SessionKey(row.harness, row.ID)] = true
+		}
+	}
+	if len(sessions) == 0 {
+		fmt.Fprintln(w, "No confirmed open agent sessions.")
+	} else {
+		fmt.Fprintf(w, "Sessions (%d confirmed open, %d listed):\n", len(open), len(sessions))
+		printSessionTable(w, sessions, "SESSION", withMessage)
+	}
+	if len(terminals) > 0 {
+		fmt.Fprintln(w, "\nTerminals without a confirmed session:")
+		printSessionTable(w, terminals, "WRAPPER", withMessage)
+	}
+}
+
+func printSessionTable(w io.Writer, rows []sessionRow, idColumn string, withMessage bool) {
 	tw := tabwriter.NewWriter(w, 0, 2, 2, ' ', 0)
-	head := "AGENT\tSESSION\tFOLDER\tSTATE\tWHERE\tCOVERED"
+	head := "AGENT\t" + idColumn + "\tFOLDER\tSTATE\tWHERE\tCOVERED"
 	if withMessage {
 		head += "\tMESSAGE"
 	}

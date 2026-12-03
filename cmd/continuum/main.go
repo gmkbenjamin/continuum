@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -429,7 +430,7 @@ func cmdList(args []string) error {
 				continue
 			}
 			if j.State == core.StatePending || j.State == core.StateNeedsUser {
-				if cfg.ClosedSessionsTracked() || jobSessionOpen(p, j, openSessions) ||
+				if (j.State == core.StatePending && cfg.ClosedSessionsTracked()) || jobSessionOpen(p, j, openSessions) ||
 					(j.SessionID == "" && j.Location != nil && j.Location.Kind != "wrapper") {
 					keep = append(keep, j)
 				}
@@ -484,28 +485,78 @@ func cmdRecover(args []string) error {
 	return cmdControl("recover", []string{key})
 }
 
-func cmdControl(action string, args []string) error {
-	if len(args) != 1 || strings.TrimSpace(args[0]) == "" {
-		return fmt.Errorf("usage: continuum %s ID|all", action)
-	}
-	sel := args[0]
-	sels := []string{sel}
-	if isThis(sel) {
+// namedControlJobs validates one selector before a control event is sent.
+func namedControlJobs(action, arg string, jobs map[string]*core.Job) ([]*core.Job, error) {
+	selectors := []string{arg}
+	if isThis(arg) {
 		h, err := thisSession()
 		if err != nil {
-			return err
+			return nil, err
 		}
-		sels = h.selectors()
-		sel = h.selector()
+		selectors = h.selectors()
 	}
-	if sel == "" {
+	var matched []*core.Job
+	sessions := map[string]string{}
+	for _, j := range jobs {
+		if !slices.ContainsFunc(selectors, func(s string) bool { return daemon.SelectorMatches(j, s) }) {
+			continue
+		}
+		id := j.Key
+		if j.SessionID != "" {
+			id = store.SessionKey(j.Harness, j.SessionID)
+		}
+		sessions[id] = shortKey(j)
+		matched = append(matched, j)
+	}
+	if len(sessions) > 1 {
+		var keys []string
+		for _, name := range sessions {
+			keys = append(keys, name)
+		}
+		sort.Strings(keys)
+		return nil, fmt.Errorf("%q matches more than one session (%s); give more of the id", arg, strings.Join(keys, ", "))
+	}
+	if len(matched) == 0 {
+		return nil, fmt.Errorf("no resume matches %q (run `continuum list --all` to see resume history)", arg)
+	}
+	first := matched[0]
+	switch action {
+	case "cancel":
+		matched = slices.DeleteFunc(matched, func(j *core.Job) bool { return !j.CanCancel() })
+		if len(matched) == 0 {
+			return nil, fmt.Errorf("%s is already %s (nothing to cancel)", shortKey(first), first.State)
+		}
+	case "resume-now":
+		for _, j := range matched {
+			if j.ManualResumeOnly {
+				return nil, fmt.Errorf("%s cannot be resumed automatically: %s", shortKey(j), j.Result)
+			}
+			if j.Kind == core.KindNeverResume {
+				return nil, fmt.Errorf("%s needs you (billing, credits, spend cap or sign-in); Continuum will not resume it", shortKey(j))
+			}
+		}
+	}
+	return matched, nil
+}
+
+func cmdControl(action string, args []string) error {
+	if action == "cancel" {
+		if len(args) == 0 || len(args) > 1 && slices.Contains(args, "all") {
+			return errors.New("usage: continuum cancel ID [ID ...] | all")
+		}
+	} else if len(args) != 1 {
 		return fmt.Errorf("usage: continuum %s ID|all", action)
+	}
+	for _, arg := range args {
+		if strings.TrimSpace(arg) == "" {
+			return fmt.Errorf("%s requires a nonempty resume id", action)
+		}
 	}
 	p := core.GetPaths()
 	if err := p.Ensure(); err != nil {
 		return err
 	}
-	display := args[0]
+	sel, display := args[0], args[0]
 	var matchedJobs []*core.Job
 	if action != "recover" {
 		jobs, err := store.LoadJobs(p.Jobs)
@@ -513,75 +564,37 @@ func cmdControl(action string, args []string) error {
 			return err
 		}
 		if sel == "all" {
-			pending := 0
+			pending := false
 			for _, j := range jobs {
 				if j.State == core.StatePending {
-					pending++
+					pending = true
+					break
 				}
 			}
-			if pending == 0 && (action == "cancel" || action == "resume-now") {
+			if !pending {
 				fmt.Printf("No pending resumes to %s.\n", action)
 				return nil
 			}
 		} else {
-			var keys []string
-			sessions := map[string]bool{}
-			seenJobs := map[string]bool{}
-			matchedSel := ""
-			for _, s := range sels {
-				for _, j := range jobs {
-					id := j.Key
-					if j.SessionID != "" {
-						id = j.Harness + "\x00" + j.SessionID
-					}
-					if daemon.SelectorMatches(j, s) {
-						if matchedSel == "" {
-							matchedSel = s
-						}
-						if !seenJobs[j.Key] {
-							seenJobs[j.Key] = true
-							matchedJobs = append(matchedJobs, j)
-						}
-						if !sessions[id] {
-							sessions[id] = true
-							keys = append(keys, shortKey(j))
-						}
+			// Resolve every argument before applying or queuing a single event.
+			seen := map[string]bool{}
+			var names []string
+			for _, arg := range args {
+				matches, err := namedControlJobs(action, arg, jobs)
+				if err != nil {
+					return err
+				}
+				if !seen[matches[0].Key] {
+					names = append(names, shortKey(matches[0]))
+				}
+				for _, j := range matches {
+					if !seen[j.Key] {
+						matchedJobs = append(matchedJobs, j)
+						seen[j.Key] = true
 					}
 				}
 			}
-			if matchedSel != "" {
-				sel = matchedSel
-			}
-			if len(keys) > 1 {
-				sort.Strings(keys)
-				return fmt.Errorf("%q matches more than one session (%s); give more of the id", args[0], strings.Join(keys, ", "))
-			}
-			if len(keys) == 0 {
-				return fmt.Errorf("no resume matches %q (run `continuum list` to see scheduled resumes)", args[0])
-			}
-			display = keys[0]
-			switch action {
-			case "cancel":
-				hasPending := false
-				for _, j := range matchedJobs {
-					if j.State == core.StatePending {
-						hasPending = true
-						break
-					}
-				}
-				if !hasPending {
-					return fmt.Errorf("%s is already %s (nothing pending to cancel)", display, matchedJobs[0].State)
-				}
-			case "resume-now":
-				for _, j := range matchedJobs {
-					if j.ManualResumeOnly {
-						return fmt.Errorf("%s cannot be resumed automatically: %s", display, j.Result)
-					}
-					if j.Kind == core.KindNeverResume {
-						return fmt.Errorf("%s needs you (billing, credits, spend cap or sign-in); Continuum will not resume it", display)
-					}
-				}
-			}
+			sel, display = matchedJobs[0].Key, strings.Join(names, ", ")
 		}
 	}
 	ev := core.Event{Kind: "control", Message: action + " " + sel, Source: "cli"}
@@ -594,12 +607,8 @@ func cmdControl(action string, args []string) error {
 			return err
 		}
 		if action == "cancel" {
-			if state, done := waitForCancel(p, sel, matchedJobs); done {
-				if state == core.StateCancelled {
-					fmt.Printf("cancelled %s\n", display)
-				} else {
-					fmt.Printf("%s is now %s\n", display, state)
-				}
+			if result, done := waitForCancel(p, display, matchedJobs); done {
+				fmt.Println(result)
 				return nil
 			}
 		}
@@ -610,6 +619,7 @@ func cmdControl(action string, args []string) error {
 		return err
 	}
 	// Nothing running: apply the change to the saved state directly.
+	var cancelMessage string
 	if err := func() error {
 		defer lock.Close()
 		d, err := daemon.New(p)
@@ -617,12 +627,15 @@ func cmdControl(action string, args []string) error {
 			return err
 		}
 		d.Handle(ev)
+		if action == "cancel" {
+			cancelMessage, _ = cancelResult(d.Jobs, display, matchedJobs)
+		}
 		return store.SaveJSON(p.Jobs, d.Jobs)
 	}(); err != nil {
 		return err
 	}
 	if action == "cancel" {
-		fmt.Printf("cancelled %s\n", display)
+		fmt.Println(cancelMessage)
 	} else {
 		fmt.Printf("%s %s: done\n", action, display)
 	}
@@ -640,40 +653,49 @@ func cmdControl(action string, args []string) error {
 	return nil
 }
 
-// waitForCancel polls jobs.json briefly until the running daemon applies a
-// cancel control event, returning the observed final state if no matched job
-// remains pending.
-func waitForCancel(p core.Paths, sel string, matched []*core.Job) (string, bool) {
+// cancelResult reports each named job that finished before cancellation.
+func cancelResult(jobs map[string]*core.Job, display string, matched []*core.Job) (string, bool) {
+	if display == "all" {
+		for _, j := range jobs {
+			if j.State == core.StatePending {
+				return "", false
+			}
+		}
+		return "cancelled all pending resumes", true
+	}
+	states := make(map[string]string, len(matched))
+	for _, j := range jobs {
+		states[j.Key] = j.State
+	}
+	var outcomes []string
+	allCancelled := true
+	for _, m := range matched {
+		state := states[m.Key]
+		switch state {
+		case core.StatePending, core.StateNeedsUser:
+			return "", false
+		case "":
+			state = "no longer listed"
+		}
+		allCancelled = allCancelled && state == core.StateCancelled
+		outcomes = append(outcomes, shortKey(m)+" "+state)
+	}
+	if allCancelled {
+		return "cancelled " + display, true
+	}
+	return strings.Join(outcomes, "\n"), true
+}
+
+// waitForCancel waits briefly for the daemon to process a control event.
+func waitForCancel(p core.Paths, display string, matched []*core.Job) (string, bool) {
 	cfg, _ := core.LoadConfig(p.Config)
 	timeout := min(cfg.Poll()+2*time.Second, 7*time.Second)
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		jobs, err := store.LoadJobs(p.Jobs)
 		if err == nil {
-			stillPending := false
-			finalState := core.StateCancelled
-			if sel == "all" {
-				for _, j := range jobs {
-					if j.State == core.StatePending {
-						stillPending = true
-						break
-					}
-				}
-			} else {
-				for _, m := range matched {
-					if cur := jobs[m.Key]; cur != nil {
-						if cur.State == core.StatePending {
-							stillPending = true
-							break
-						}
-						if cur.State != core.StateCancelled {
-							finalState = cur.State
-						}
-					}
-				}
-			}
-			if !stillPending {
-				return finalState, true
+			if result, done := cancelResult(jobs, display, matched); done {
+				return result, true
 			}
 		}
 		time.Sleep(150 * time.Millisecond)
@@ -692,7 +714,7 @@ func cmdStatus(args []string) error {
 	if *all {
 		window = 3 * 24 * time.Hour
 	}
-	rows := sessionRows(window)
+	rows := sessionRows(window, *all)
 	if *asJSON {
 		return printRowsJSON(rows)
 	}
@@ -740,25 +762,14 @@ func cmdStatus(args []string) error {
 		fmt.Printf("  logging:    debug (%s)\n", tildePath(p.Log))
 	}
 	fmt.Println()
-	if len(rows) == 0 {
-		fmt.Println("No open agent sessions right now.")
-	} else {
-		open := 0
-		for _, row := range rows {
-			if row.Open {
-				open++
-			}
-		}
-		fmt.Printf("Sessions (%d confirmed open, %d listed):\n", open, len(rows))
-		printSessionTable(os.Stdout, rows, false)
-	}
+	printSessionTables(os.Stdout, rows, false)
 	// Resumes not tied to a listed session (e.g. found on screen in a pane).
 	jobs, _ := store.LoadJobs(p.Jobs)
 	listed := map[string]bool{}
 	listedWrappers := map[string]bool{}
 	for _, r := range rows {
 		if r.ID != "" {
-			listed[r.ID] = true
+			listed[store.SessionKey(r.harness, r.ID)] = true
 		}
 		if r.Wrapper != "" {
 			listedWrappers[r.Wrapper] = true
@@ -766,13 +777,15 @@ func cmdStatus(args []string) error {
 	}
 	var extra []*core.Job
 	for _, j := range store.SortedJobs(jobs) {
-		if j.State != core.StatePending && j.State != core.StateNeedsUser {
+		// Screen-only panes have no session or wrapper row to carry an alert.
+		paneOnly := j.SessionID == "" && j.Location != nil && j.Location.Kind != "" && j.Location.Kind != "wrapper"
+		if !showResumeJob(j, *all || paneOnly) {
 			continue
 		}
 		if daemon.DriverFor(j.Harness).IgnoreTranscript(j.TranscriptPath) {
 			continue
 		}
-		if j.SessionID != "" && listed[j.SessionID] {
+		if j.SessionID != "" && listed[store.SessionKey(j.Harness, j.SessionID)] {
 			continue
 		}
 		if j.Location != nil && j.Location.Kind == "wrapper" && listedWrappers[j.Location.Target] {
@@ -789,8 +802,7 @@ func cmdStatus(args []string) error {
 			fmt.Printf("  %s  %s  %s  %s\n", shortKey(j), j.State, describeDue(j), j.Location.String())
 		}
 	}
-	fmt.Println("\n`continuum status --all` also lists closed sessions; `continuum list` shows resume history.")
-	fmt.Println("`continuum dismiss closed` removes closed sessions from this list; `continuum closed off` tracks only open sessions.")
+	fmt.Println("\n`continuum status --all` includes closed sessions. `continuum list --all` shows resume history.")
 	return nil
 }
 

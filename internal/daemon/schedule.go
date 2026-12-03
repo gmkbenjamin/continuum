@@ -21,7 +21,8 @@ import (
 // before ev: the session did something since. only, when set, picks which.
 func (d *Daemon) continued(ev core.Event, only func(*core.Job) bool) {
 	for _, j := range d.Jobs {
-		if (j.State != core.StatePending && j.State != core.StateIgnored && j.State != core.StateNeedsUser) || !ev.At.After(j.LimitAt.Add(time.Second)) {
+		cancelledHold := j.State == core.StateCancelled && j.HoldScreenAfterCancel
+		if (j.State != core.StatePending && j.State != core.StateIgnored && j.State != core.StateNeedsUser && !cancelledHold) || !ev.At.After(j.LimitAt.Add(time.Second)) {
 			continue
 		}
 		if j.State == core.StateNeedsUser &&
@@ -46,6 +47,13 @@ func (d *Daemon) continued(ev core.Event, only func(*core.Job) bool) {
 			// clears its limit notice by itself when the limit resets. The
 			// transcript or hooks that reported this stall report activity.
 			d.debugf("%s: the screen changed, but the stall came from %s; waiting for the agent itself to show activity", j.Key, strings.Join(j.Sources, ", "))
+			continue
+		}
+		if cancelledHold {
+			if ev.At.After(j.UpdatedAt) {
+				j.HoldScreenAfterCancel = false
+				d.dirty = true
+			}
 			continue
 		}
 		markJobSkipped(j, "the session continued on its own or you continued it", d.Now())
@@ -601,7 +609,8 @@ func blocksDuplicate(j *core.Job, at time.Time) bool {
 }
 
 func holdsScreenResume(j *core.Job, ev core.Event) bool {
-	return j != nil && j.State == core.StateNeedsUser && (j.ManualResumeOnly || j.Kind == core.KindNeverResume) &&
+	return j != nil && ((j.State == core.StateNeedsUser && (j.ManualResumeOnly || j.Kind == core.KindNeverResume)) ||
+		(j.State == core.StateCancelled && j.HoldScreenAfterCancel)) &&
 		ev.SessionID == "" && screenSourced(ev.Source) && ev.Location != nil && j.Location != nil &&
 		ev.Location.String() == j.Location.String()
 }

@@ -192,9 +192,12 @@ func buildSnapshot(
 				}
 				if seen[name+s.SessionID] {
 					first := &out[index[name+s.SessionID]]
-					if st := sessions[store.SessionKey(name, s.SessionID)]; st != nil && st.PID > 0 && st.PID == s.PID && first.PID != s.PID {
-						ks.Copies = append(first.Copies, *first)
+					st := sessions[store.SessionKey(name, s.SessionID)]
+					recorded := st != nil && st.PID > 0 && st.PID == s.PID && first.PID != s.PID
+					if ks.Open && (!first.Open || recorded) {
+						copies := first.Copies
 						first.Copies = nil
+						ks.Copies = append(copies, *first)
 						*first = ks
 					} else {
 						first.Copies = append(first.Copies, ks)

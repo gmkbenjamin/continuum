@@ -134,9 +134,10 @@ with no arguments in a terminal opens it too.`,
 	},
 	{
 		Name: "status", Group: "Set up", Args: "[options]",
-		Summary: "Show the daemon, hooks, and every session and its state",
-		Detail: `Shows whether Continuum is running and its mode, the hooks, and every open
-session (plus any with a pending resume; --all includes closed sessions) with:
+		Summary: "Show the daemon, hooks, open sessions and pending resumes",
+		Detail: `Shows confirmed open conversations and pending resumes. A running terminal
+whose conversation is still unknown appears in a separate table. Use --all
+to see recent closed sessions and parked resumes that need your attention.
 
   STATE    what it is doing: working, idle, waiting for you (a menu or
            prompt is open), usage limit · resumes 10:55 (in 2h),
@@ -157,7 +158,10 @@ New sessions appear by themselves within seconds of starting; nothing needs
 registering. Agents that report their own state (Claude Code) show working
 or idle; for others the state comes from their recent activity.
 
---json prints one object per row. Its "state" is one of: working, idle,
+--json prints one object per row. A terminal without a confirmed conversation
+has an empty "session_id", "open": false, and its terminal ID in "wrapper".
+Its state is "wrapper" unless a resume job supplies the state.
+Session states include working, idle,
 waiting, limit, outage, resumed, needs_you, not_resuming, active, closed,
 not_running, copy (another process holding the same conversation; it has
 "copy": true and its "pid"), stale_copy (only an out-of-date copy is open).`,
@@ -178,21 +182,24 @@ current scope covers them. Use the ID or NAME with choose, exclude, cancel.`,
 		Name: "list", Aliases: []string{"ls", "jobs"}, Group: "Sessions and resumes", Args: "[options]",
 		Summary: "Show scheduled and recent resumes",
 		Detail: `Shows every resume Continuum is waiting to do (when, and where it will type)
-and recent resumes for open sessions (--all includes closed sessions). States:
+and recent resumes for open sessions. Use --all to see parked resumes whose
+session is closed or unconfirmed. States:
   pending      waiting for the reset
   delivered    resumed
   skipped      the session continued without Continuum, or moved on
   not_chosen   outside the scope (choose it to resume it)
-  needs_user   billing, credits, sign-in or too many failures: needs you
+  needs_user   automatic retries stopped. See the result for the reason.
+               Cancel the ID to clear it, or check the session yourself.
   failed       gave up after max_attempts
   cancelled    you cancelled it`,
 		Examples: []string{"continuum list", "continuum list --all --json"},
 	},
 	{
-		Name: "cancel", Group: "Sessions and resumes", Args: "ID|all",
-		Summary:  "Cancel scheduled resumes",
+		Name: "cancel", Group: "Sessions and resumes", Args: "ID [ID ...] | all",
+		Summary:  "Cancel pending or parked resumes",
+		Detail:   "Name one or more resumes to cancel, including ones marked needs_user.\nCancelled resumes remain in history (continuum list --all). The agent\nconversation is kept. Use all to cancel every pending retry.",
 		ArgsHelp: [][2]string{{"ID", "a resume from `continuum list`, a session id, or its first 4+ characters (it must name one session)"}, {"this", "the agent session running this command (for agents)"}, {"all", "every pending resume"}},
-		Examples: []string{"continuum cancel claude:4f2c1d9e", "continuum cancel this", "continuum cancel all"},
+		Examples: []string{"continuum cancel claude:4f2c1d9e", "continuum cancel codex:1a2b3c4d codex:8e7f6a5b", "continuum cancel this", "continuum cancel all"},
 	},
 	{
 		Name: "dismiss", Group: "Sessions and resumes", Args: "ID|closed",

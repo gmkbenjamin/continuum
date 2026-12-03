@@ -74,7 +74,7 @@ There's nothing to do: when a limit resets, the session continues and you get a
 notification. Run `continuum` on its own for a menu, or:
 
 ```sh
-continuum status            # every session: what it's doing, where, whether it's covered
+continuum status            # confirmed open sessions, pending resumes, and their coverage
 continuum list              # scheduled and recent resumes
 continuum resume-now <id>   # don't wait for the reset (`all`: every waiting session)
 continuum cancel <id>       # leave a session stalled

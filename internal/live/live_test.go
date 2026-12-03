@@ -237,6 +237,15 @@ func TestLookupPrefersRecordedProcessOfDuplicateSession(t *testing.T) {
 	}
 }
 
+func TestLookupPrefersListedOpenCopyToDormantEntry(t *testing.T) {
+	h := claudeRules(t)
+	f := finder(t, nil, `[{"sessionId":"mixed","kind":"BG"},{"sessionId":"mixed","kind":"interactive"}]`, nil)
+	st := f.Lookup(h, Query{Bin: "claude", SessionID: "mixed", Homes: map[string]string{"claude_home": t.TempDir()}})
+	if !st.Open || !st.Listed || st.Session == nil || st.Session.Kind != "interactive" {
+		t.Fatalf("expected listed interactive copy: %+v", st)
+	}
+}
+
 // Registry entries of two processes holding one session each merge into
 // their own process's entry, not both into the first.
 func TestMergeSessionsKeepsDuplicateProcessesApart(t *testing.T) {

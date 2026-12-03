@@ -292,7 +292,7 @@ func cmdThis(args []string) error {
 	cfg, _ := core.LoadConfig(p.Config)
 	r, _ := rules.Cached(p.Rules)
 	var row *sessionRow
-	for _, rw := range sessionRows(3 * 24 * time.Hour) {
+	for _, rw := range sessionRows(3*24*time.Hour, true) {
 		if (h.ID != "" && rw.ID == h.ID) || (h.Wrapper != "" && rw.Wrapper == h.Wrapper) {
 			rw := rw
 			row = &rw

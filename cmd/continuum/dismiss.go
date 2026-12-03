@@ -31,8 +31,8 @@ func cmdDismiss(args []string) error {
 	}
 	var closed []sessionRow
 	var openHit bool
-	for _, r := range sessionRows(0) {
-		if r.Copy || !sessionRowMatches(r, sel) {
+	for _, r := range sessionRows(0, true) {
+		if r.ID == "" || r.Copy || !sessionRowMatches(r, sel) {
 			continue
 		}
 		if r.Open {

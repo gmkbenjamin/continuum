@@ -407,6 +407,53 @@ func TestUnchooseResetAndControlWithThisAndWrapper(t *testing.T) {
 	}
 }
 
+func TestCancelNamedParkedResumes(t *testing.T) {
+	sandboxHome(t)
+	p := core.GetPaths()
+	if err := p.Ensure(); err != nil {
+		t.Fatal(err)
+	}
+	jobs := map[string]*core.Job{}
+	for id, state := range map[string]string{"abcd1111": core.StateNeedsUser, "abcd2222": core.StateNeedsUser, "cafe3333": core.StatePending} {
+		key := store.SessionKey("codex", id)
+		jobs[key] = &core.Job{Key: key, Harness: "codex", SessionID: id, State: state, ManualResumeOnly: state == core.StateNeedsUser}
+	}
+	if err := store.SaveJSON(p.Jobs, jobs); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"abcd1111", "missing"}, {"abcd1111", "abcd"}, {"all", "abcd1111"}} {
+		if err := cmdControl("cancel", args); err == nil {
+			t.Fatalf("accepted invalid selection: %v", args)
+		}
+	}
+	check := func(id, state string) {
+		t.Helper()
+		got, err := store.LoadJobs(p.Jobs)
+		key := store.SessionKey("codex", id)
+		if err != nil || got[key] == nil || got[key].State != state {
+			t.Fatalf("expected %s to be %s, got %+v (err=%v)", id, state, got[key], err)
+		}
+	}
+	check("cafe3333", core.StatePending)
+	if err := cmdControl("cancel", []string{"all"}); err != nil {
+		t.Fatal(err)
+	}
+	check("abcd1111", core.StateNeedsUser)
+	check("abcd2222", core.StateNeedsUser)
+	check("cafe3333", core.StateCancelled)
+	if err := cmdControl("cancel", []string{"codex:abcd1", "abcd2", "abcd1111"}); err != nil {
+		t.Fatal(err)
+	}
+	check("abcd1111", core.StateCancelled)
+	check("abcd2222", core.StateCancelled)
+	// One turn can finish while the daemon is applying a batch.
+	first, second := jobs["codex:abcd1111"], jobs["codex:abcd2222"]
+	first.State, second.State = core.StateCancelled, core.StateDelivered
+	if msg, done := cancelResult(jobs, "batch", []*core.Job{first, second}); !done || msg != "codex:abcd1111 cancelled\ncodex:abcd2222 delivered" {
+		t.Fatalf("mixed cancellation results: %q, done=%v", msg, done)
+	}
+}
+
 func TestAgentSkillOptInAndRemoval(t *testing.T) {
 	home := sandboxHome(t)
 	stubService(t)

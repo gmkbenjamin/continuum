@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-var Version = "0.20.3"
+var Version = "0.20.4"
 
 // Location says where an agent is running so input can be delivered to it
 // without focusing any window.
@@ -155,6 +155,9 @@ type Job struct {
 	// ManualResumeOnly prevents another send when the prompt is known to
 	// have been queued or may already have arrived.
 	ManualResumeOnly bool `json:"manual_resume_only,omitempty"`
+	// HoldScreenAfterCancel ignores redraws of a cancelled manual hold until
+	// the session reports activity after cancellation.
+	HoldScreenAfterCancel bool `json:"hold_screen_after_cancel,omitempty"`
 	// WaitingOpen: the session is open somewhere Continuum can't type; it is
 	// re-checked every couple of minutes (the user was told once).
 	WaitingOpen bool `json:"waiting_open,omitempty"`
@@ -184,6 +187,11 @@ type Job struct {
 	// its hooks say (Cursor). An answer from another model doesn't show
 	// this limit lifted.
 	Model string `json:"model,omitempty"`
+}
+
+// CanCancel reports whether a named resume is pending or still needs a decision.
+func (j *Job) CanCancel() bool {
+	return j.State == StatePending || j.State == StateNeedsUser
 }
 
 // CodexQuotaBinding records the account and bucket seen blocked for a job.

@@ -403,7 +403,7 @@ func cmdSessions(args []string) error {
 	if !cfg.ClosedSessionsTracked() && !*all {
 		window = 0
 	}
-	rows := sessionRows(window)
+	rows := sessionRows(window, true)
 	if *asJSON {
 		return printRowsJSON(rows)
 	}
@@ -411,7 +411,7 @@ func cmdSessions(args []string) error {
 		fmt.Println("No open or recent agent sessions found.")
 		return nil
 	}
-	printSessionTable(os.Stdout, rows, true)
+	printSessionTables(os.Stdout, rows, true)
 	sc, _ := scope.Load(p)
 	fmt.Printf("\nScope: %s. Change with `continuum scope all|chosen`, `continuum choose ID`, `continuum exclude ID`.\n", sc.Mode)
 	return nil

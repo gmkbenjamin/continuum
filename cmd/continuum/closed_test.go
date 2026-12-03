@@ -109,7 +109,7 @@ func TestTrackClosedOffHidesClosedPendingFromStatusListSessions(t *testing.T) {
 
 	// Default (on): closed pending session appears in status.
 	var foundDefault bool
-	for _, r := range sessionRows(0) {
+	for _, r := range sessionRows(0, false) {
 		if r.ID == "closed-pend" {
 			foundDefault = true
 		}
@@ -123,8 +123,8 @@ func TestTrackClosedOffHidesClosedPendingFromStatusListSessions(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// sessionRows(0) hides the closed pending session, keeping the open wrapper.
-	rows := sessionRows(0)
+	// sessionRows(0, false) hides the closed pending session, keeping the open wrapper.
+	rows := sessionRows(0, false)
 	var foundLive bool
 	for _, r := range rows {
 		if r.ID == "closed-pend" {
@@ -198,7 +198,7 @@ func TestDismissRemovesClosedSessionFromStatus(t *testing.T) {
 	if err := store.SaveJSON(p.Sessions, map[string]*store.Session{
 		"antigravity:closed-pend": {
 			Harness: "antigravity", SessionID: "closed-pend", Cwd: "/w/app",
-			LastSeen: now.Add(-time.Hour),
+			LastSeen: now.Add(-time.Hour), Ended: true,
 		},
 	}); err != nil {
 		t.Fatal(err)
@@ -221,10 +221,9 @@ func TestDismissRemovesClosedSessionFromStatus(t *testing.T) {
 	if !strings.Contains(out, "closed-p") || !strings.Contains(out, "removed 1") {
 		t.Fatalf("dismiss output:\n%s", out)
 	}
-	for _, r := range sessionRows(0) {
-		if r.ID == "closed-pend" {
-			t.Fatalf("closed session still in status: %+v", r)
-		}
+	jobs, err := store.LoadJobs(p.Jobs)
+	if err != nil || jobs["antigravity:closed-pend"] == nil || jobs["antigravity:closed-pend"].State != core.StateSkipped {
+		t.Fatalf("dismiss should drop the parked resume: jobs=%+v err=%v", jobs, err)
 	}
 	if err := cmdDismiss([]string{"x"}); err == nil {
 		t.Fatal("expected usage error")
@@ -285,7 +284,7 @@ func TestCodexRolloutBindsToUniqueLiveWrapperWithoutDuplicateRow(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rows := sessionRows(0)
+	rows := sessionRows(0, false)
 	if len(rows) != 1 {
 		t.Fatalf("expected 1 unified row (no duplicate wrapper row), got %d: %+v", len(rows), rows)
 	}

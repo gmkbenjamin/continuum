@@ -436,6 +436,32 @@ func TestResumeNowNeverRevivesABillingStop(t *testing.T) {
 	}
 }
 
+func TestCancellingManualHoldIgnoresScreenRedrawUntilActivity(t *testing.T) {
+	for _, kind := range []string{core.KindUsageLimit, core.KindNeverResume} {
+		t.Run(kind, func(t *testing.T) {
+			h := setup(t)
+			ev := limitEvent(h, "held", time.Hour)
+			j := &core.Job{Key: "claude:held", SessionID: ev.SessionID, Harness: ev.Harness, Kind: kind,
+				State: core.StateNeedsUser, LimitAt: ev.At, Location: ev.Location, Sources: []string{ev.Source},
+				ManualResumeOnly: kind == core.KindUsageLimit}
+			h.d.Jobs[j.Key] = j
+			h.d.control("cancel " + j.Key)
+			ev.SessionID, ev.Source, ev.At = "", "pane-scan", ev.At.Add(5*time.Minute)
+			h.d.Handle(ev)
+			if len(h.d.Jobs) != 1 || j.State != core.StateCancelled {
+				t.Fatalf("a later redraw requeued the cancelled hold: %+v", h.d.Jobs)
+			}
+			h.d.continued(core.Event{Kind: core.KindActivity, Harness: j.Harness,
+				SessionID: j.SessionID, At: ev.At.Add(time.Minute), Source: "transcript"}, nil)
+			ev.At = ev.At.Add(2 * time.Minute)
+			h.d.Handle(ev)
+			if later := h.d.Jobs["claude@tmux:%1"]; later == nil || later.State != core.StatePending || j.State != core.StateCancelled {
+				t.Fatalf("new limit after confirmed activity: %+v", h.d.Jobs)
+			}
+		})
+	}
+}
+
 // Claude's session list names the pane (%12) but not the tmux server. The
 // server the hooks recorded is kept: the default server's %12 is another pane.
 func TestLiveTmuxPaneKeepsItsServer(t *testing.T) {

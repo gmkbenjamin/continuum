@@ -158,6 +158,7 @@ func markJobIgnored(j *core.Job, reason string, now time.Time) {
 
 func markJobCancelled(j *core.Job, reason string, now time.Time) {
 	clearJobWait(j)
+	j.HoldScreenAfterCancel = j.State == core.StateNeedsUser && (j.ManualResumeOnly || j.Kind == core.KindNeverResume)
 	j.State = core.StateCancelled
 	j.Result = reason
 	j.UpdatedAt = now
