@@ -293,6 +293,8 @@ def render():
     sys.stdout.flush()
 
 render()
+with open(out_path + ".ready", "x"):
+    pass
 try:
     while True:
         r, _, _ = select.select([fd], [], [], 0.2)
@@ -398,17 +400,20 @@ func runDraftScenario(t *testing.T, mode string, userInput []byte, recalled stri
 	}()
 
 	var inbox string
-	for i := 0; i < 60 && inbox == ""; i++ {
-		time.Sleep(50 * time.Millisecond)
-		if m, _ := filepath.Glob(filepath.Join(home, "wrappers", "*", "inbox")); len(m) == 1 {
-			inbox = m[0]
+	// setraw flushes any input queued before it runs. The wrapper inbox can
+	// already exist while Python is still starting on a busy runner.
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
+		if _, err := os.Stat(outFile + ".ready"); err == nil {
+			if m, _ := filepath.Glob(filepath.Join(home, "wrappers", "*", "inbox")); len(m) == 1 {
+				inbox = m[0]
+				break
+			}
 		}
+		time.Sleep(20 * time.Millisecond)
 	}
 	if inbox == "" {
-		t.Fatal("wrapper inbox not created")
+		t.Fatal("timed out waiting for the wrapper inbox and raw-mode editor")
 	}
-	// Let the editor initialize raw mode, then send user's unsubmitted draft.
-	time.Sleep(250 * time.Millisecond)
 	if _, err := inW.Write(userInput); err != nil {
 		t.Fatal(err)
 	}
