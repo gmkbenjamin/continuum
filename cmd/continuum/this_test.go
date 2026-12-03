@@ -132,7 +132,9 @@ func TestAgentGuideAndSkill(t *testing.T) {
 	if data, _ := os.ReadFile(filepath.Join(mine, "SKILL.md")); string(data) != "---\nname: continuum\n---\nmine" {
 		t.Fatal("overwrote the user's skill")
 	}
-	uninstallSkills(cfg, false)
+	if err := removeSkills(cfg, false); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := os.Stat(claude); !os.IsNotExist(err) {
 		t.Fatal("skill left behind")
 	}
@@ -402,5 +404,35 @@ func TestUnchooseResetAndControlWithThisAndWrapper(t *testing.T) {
 	}
 	if err := cmdControl("cancel", []string{"nonexistent-id"}); err == nil {
 		t.Fatalf("expected error cancelling unknown selector")
+	}
+}
+
+func TestAgentSkillOptInAndRemoval(t *testing.T) {
+	home := sandboxHome(t)
+	stubService(t)
+	args := []string{"--standalone", "--no-copy", "--no-shell", "--yes"}
+	if err := cmdInstall(args); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(home, ".claude", "skills", "continuum")
+	if _, err := os.Stat(skillFile(dir)); !os.IsNotExist(err) {
+		t.Fatalf("fresh install created a skill: %v", err)
+	}
+	for _, action := range []struct {
+		args []string
+		want bool
+	}{
+		{[]string{"--with-skill", "--yes"}, true},
+		{[]string{"--yes"}, true},
+		{[]string{"--no-skill", "--dry-run"}, true},
+		{[]string{"--no-skill", "--yes"}, false},
+		{[]string{"--yes"}, false},
+	} {
+		if err := cmdUpdate(action.args); err != nil {
+			t.Fatal(err)
+		}
+		if ourSkill(dir) != action.want {
+			t.Fatalf("update %v: skill present = %t", action.args, ourSkill(dir))
+		}
 	}
 }

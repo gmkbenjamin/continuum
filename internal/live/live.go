@@ -41,6 +41,11 @@ type Session struct {
 	StartedAt time.Time `json:"started_at,omitzero"`
 }
 
+// Dormant reports whether a listed background session has stopped running.
+func (s Session) Dormant(backgroundKinds []string) bool {
+	return s.PID <= 0 && contains(backgroundKinds, s.Kind)
+}
+
 // State is what is known about one session.
 type State struct {
 	// Checked: at least one source answered, so Open is a real answer.
@@ -112,9 +117,9 @@ func Default() *Finder {
 		Cwd:   proc.Cwd,
 		Alive: proc.Alive,
 		HelpOK: func(bin string, tokens []string) bool {
-			out, _ := proc.Run(20*time.Second, "", bin, "--help")
+			out := proc.CurrentHelp(bin)
 			for _, t := range tokens {
-				if !strings.Contains(out, t) {
+				if !proc.HelpLists(out, t) {
 					return false
 				}
 			}
@@ -133,10 +138,8 @@ func (f *Finder) List(h *rules.Harness, q Query) ([]Session, bool) {
 	}
 	var all []Session
 	ok := false
-	if len(ls.Command) > 0 && q.Bin != "" && (len(ls.RequiresHelp) == 0 || f.HelpOK == nil || f.HelpOK(q.Bin, ls.RequiresHelp)) {
-		if list, good := f.fromCommand(ls, q); good {
-			all, ok = list, true
-		}
+	if list, good := f.fromCommand(ls, q); good {
+		all, ok = list, true
 	}
 	if ls.RegistryDir != "" {
 		if list, good := f.fromRegistry(expand(ls.RegistryDir, q)); good {
@@ -159,11 +162,9 @@ func (f *Finder) Lookup(h *rules.Harness, q Query) State {
 	var matchedPID int
 	listed := 0 // entries before this come from the agent's own list or registry
 	if ls != nil {
-		if len(ls.Command) > 0 && q.Bin != "" && (len(ls.RequiresHelp) == 0 || f.HelpOK == nil || f.HelpOK(q.Bin, ls.RequiresHelp)) {
-			if list, ok := f.fromCommand(ls, q); ok {
-				st.Checked, st.Source = true, "command"
-				all = append(all, list...)
-			}
+		if list, ok := f.fromCommand(ls, q); ok {
+			st.Checked, st.Source = true, "command"
+			all = append(all, list...)
 		}
 		if ls.RegistryDir != "" {
 			if list, ok := f.fromRegistry(expand(ls.RegistryDir, q)); ok {
@@ -240,7 +241,7 @@ func (f *Finder) Lookup(h *rules.Harness, q Query) State {
 	if st.Session != nil && ls != nil {
 		st.Busy = contains(ls.BusyStates, st.Session.Status)
 		st.Background = contains(ls.BackgroundKinds, st.Session.Kind)
-		if st.Background && st.Session.PID <= 0 {
+		if st.Session.Dormant(ls.BackgroundKinds) {
 			st.Open, st.Dormant, st.Busy = false, true, false
 		}
 	}
@@ -248,6 +249,9 @@ func (f *Finder) Lookup(h *rules.Harness, q Query) State {
 }
 
 func (f *Finder) fromCommand(ls *rules.LiveSessions, q Query) ([]Session, bool) {
+	if len(ls.Command) == 0 || q.Bin == "" || len(ls.RequiresHelp) > 0 && (f.HelpOK == nil || !f.HelpOK(q.Bin, ls.RequiresHelp)) {
+		return nil, false
+	}
 	argv := make([]string, len(ls.Command))
 	for i, a := range ls.Command {
 		argv[i] = expand(a, q)

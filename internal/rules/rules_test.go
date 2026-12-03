@@ -3,6 +3,7 @@ package rules
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -14,6 +15,30 @@ func load(t *testing.T) *Rules {
 		t.Fatal(err)
 	}
 	return r
+}
+
+// A built-in list command runs during monitoring, so every entry must be a
+// reviewed metadata command that cannot start a model turn.
+func TestBuiltInSessionListCommands(t *testing.T) {
+	r := load(t)
+	for _, name := range r.HarnessNames() {
+		ls := r.Harness(name).LiveSessions
+		if ls == nil || len(ls.Command) == 0 {
+			continue
+		}
+		var command []string
+		switch name {
+		case "claude":
+			command = []string{"{bin}", "agents", "--json"}
+		case "muse":
+			command = []string{"env", "MUSE_NO_AUTO_UPDATE=1", "{bin}", "sessions", "--json"}
+		default:
+			t.Fatalf("%s has an unreviewed monitoring command %v", name, ls.Command)
+		}
+		if !slices.Equal(command, ls.Command) || !slices.Contains(ls.RequiresHelp, command[len(command)-2]) {
+			t.Errorf("%s monitoring command %v, help gates %v", name, ls.Command, ls.RequiresHelp)
+		}
+	}
 }
 
 func TestClassifyKnownMessages(t *testing.T) {
@@ -29,6 +54,10 @@ func TestClassifyKnownMessages(t *testing.T) {
 		{"claude", "  ⎿  API Error: 529 {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\"}}", "transient"},
 		{"codex", "■ You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), or try again at 5:53 PM.", "usage_limit"},
 		{"codex", "error: usage_limit_exceeded", "usage_limit"},
+		{"codex", "■ rate limit exceeded: Your requests to gpt-6.2-astra for gpt-6.2-astra in australiaeast have exceeded token rate limit.", "transient"},
+		{"codex", "■ rate limit exceeded: Your requests to gpt-6.2-astra\n  have exceeded token rate limit.", "transient"},
+		{"codex", "Automatic approval review failed: rate limit exceeded: Your requests exceeded token rate limit.", ""},
+		{"codex", "› rate limit exceeded: what does this mean?", ""},
 		{"generic", "Error: rate limit exceeded, quota resets in 10 minutes", "usage_limit"},
 		{"generic", "Quota reached. Resets in 1h5m.", "usage_limit"},
 	}

@@ -22,7 +22,7 @@ var (
 	serviceInstall   = service.Install
 	serviceUninstall = service.Uninstall
 	serviceInstalled = service.Installed
-	startDaemon      = cmdStart
+	startDaemon      = startDaemonFrom
 	stopRunning      = stopDaemon
 )
 
@@ -79,7 +79,7 @@ func cmdDisable(args []string) error {
 			time.Sleep(100 * time.Millisecond)
 		}
 		if !daemonRunning(p) {
-			if err := startDaemon(); err != nil {
+			if err := startDaemon(self()); err != nil {
 				fmt.Println("daemon:    stopped with the login item, and couldn't start again:", err)
 				break
 			}
@@ -143,7 +143,7 @@ func cmdEnable(args []string) error {
 		time.Sleep(100 * time.Millisecond)
 	}
 	if !daemonRunning(p) {
-		if err := startDaemon(); err != nil {
+		if err := startDaemon(bin); err != nil {
 			fmt.Println("daemon:    couldn't start:", err)
 		}
 	} else {

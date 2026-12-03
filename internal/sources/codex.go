@@ -239,6 +239,7 @@ func codexErr(raw json.RawMessage) (msg, info string) {
 }
 
 var codexTransientInfo = map[string]bool{
+	"rate_limit_exceeded": true,
 	"server_overloaded": true, "internal_server_error": true, "response_stream_disconnected": true,
 	"response_stream_connection_failed": true, "response_too_many_failed_attempts": true, "http_connection_failed": true,
 }

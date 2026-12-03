@@ -325,3 +325,30 @@ func TestCodexStringAndTaggedErrorInfo(t *testing.T) {
 		t.Fatalf("codex error_info parsing = %+v, want [usage_limit, transient]", evs)
 	}
 }
+
+func TestCodexProviderRateLimit(t *testing.T) {
+	r := loadRules(t)
+	path := filepath.Join(t.TempDir(), "rollout.jsonl")
+	for _, tc := range []struct {
+		name, record, want string
+	}{
+		{"final", `"type":"event_msg","payload":{"type":"task_complete","error":{"codex_error_info":"rate_limit_exceeded","message":"Provider throttled this deployment."}}`, core.KindTransient},
+		{"text only", `"type":"event_msg","payload":{"type":"error","message":"rate limit exceeded: Your requests to this deployment have exceeded token rate limit."}`, core.KindTransient},
+		{"client retry", `"type":"event_msg","payload":{"type":"stream_error","codex_error_info":"rate_limit_exceeded","message":"rate limit exceeded: retrying"}`, ""},
+		{"tool output", `"type":"response_item","payload":{"type":"custom_tool_call_output","output":"Automatic approval review failed: rate limit exceeded: Your requests exceeded token rate limit."}`, ""},
+		{"billing", `"type":"event_msg","payload":{"type":"task_complete","error":{"codex_error_info":"rate_limit_exceeded","message":"Billing issue: payment required"}}`, core.KindNeverResume},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := &CodexState{SessionID: "thread"}
+			lines := writeLines(t, path, []string{`{"timestamp":"2026-12-03T12:21:19Z",` + tc.record + "}"})
+			evs := ParseCodex(r, path, lines, st, time.UTC)
+			if tc.want == "" {
+				if len(evs) != 0 {
+					t.Fatalf("unexpected event: %+v", evs)
+				}
+			} else if len(evs) != 1 || evs[0].Kind != tc.want || !evs[0].ResetAt.IsZero() {
+				t.Fatalf("want %s with no plan reset, got %+v", tc.want, evs)
+			}
+		})
+	}
+}

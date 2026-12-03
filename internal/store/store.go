@@ -3,6 +3,7 @@
 package store
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
@@ -26,6 +27,7 @@ type Session struct {
 	// EndedAt: when it ended. An event from before that (delivered late)
 	// doesn't reopen it.
 	EndedAt  time.Time `json:"ended_at,omitzero"`
+	RouteAt  time.Time `json:"route_at,omitzero"` // latest event identifying where the session runs
 	LastSeen time.Time `json:"last_seen"`
 	// TurnAt: when the session's latest turn started (a prompt-submit hook).
 	// Model: the model it last used, when its hooks say.
@@ -60,8 +62,8 @@ func LoadJSON(path string, v any) error {
 		}
 		return err
 	}
-	if len(data) == 0 {
-		return nil
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		return errors.New("expected JSON state, got null")
 	}
 	return json.Unmarshal(data, v)
 }

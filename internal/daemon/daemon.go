@@ -5,6 +5,7 @@ package daemon
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -113,8 +114,7 @@ func New(p core.Paths) (*Daemon, error) {
 	d.reload()
 	var err error
 	if d.Jobs, err = store.LoadJobs(p.Jobs); err != nil {
-		d.Log.Warnf("jobs file unreadable, starting empty: %v", err)
-		d.Jobs = map[string]*core.Job{}
+		return nil, fmt.Errorf("load %s: %w", p.Jobs, err)
 	}
 	for _, j := range d.Jobs {
 		if j.DeliveryInFlight {
@@ -124,10 +124,24 @@ func New(p core.Paths) (*Daemon, error) {
 		}
 	}
 	d.reconcileLoadedJobs()
-	if err := store.LoadJSON(p.Sessions, &d.Sessions); err != nil || d.Sessions == nil {
+	if err := store.LoadJSON(p.Sessions, &d.Sessions); err != nil {
+		return nil, fmt.Errorf("load %s: %w", p.Sessions, err)
+	}
+	if d.Sessions == nil {
 		d.Sessions = map[string]*store.Session{}
 	}
-	if err := store.LoadJSON(p.Instances, &d.Instances); err != nil || d.Instances == nil {
+	for key, s := range d.Sessions {
+		if s == nil {
+			return nil, fmt.Errorf("load %s: session %q is null", p.Sessions, key)
+		}
+		if s.RouteAt.IsZero() && (s.Location != nil || s.PID > 0 || s.Ended) {
+			s.RouteAt = s.LastSeen
+		}
+	}
+	if err := store.LoadJSON(p.Instances, &d.Instances); err != nil {
+		return nil, fmt.Errorf("load %s: %w", p.Instances, err)
+	}
+	if d.Instances == nil {
 		d.Instances = map[string]*store.Instance{}
 	}
 	if _, statErr := os.Stat(p.Offsets); os.IsNotExist(statErr) {
@@ -135,7 +149,9 @@ func New(p core.Paths) (*Daemon, error) {
 		// history, so installing Continuum never revives old sessions.
 		d.baseline = true
 	}
-	_ = store.LoadJSON(p.Offsets, &d.Offsets)
+	if err := store.LoadJSON(p.Offsets, &d.Offsets); err != nil {
+		return nil, fmt.Errorf("load %s: %w", p.Offsets, err)
+	}
 	if d.Offsets.Claude == nil {
 		d.Offsets.Claude = sources.NewTailer()
 	}
@@ -409,9 +425,28 @@ func (d *Daemon) Handle(ev core.Event) {
 	}
 	// Decided once, before the record changes: a second process holding the
 	// same conversation quit, not the one the session's record names.
-	copyQuit := d.copyEnded(ev)
-	sess := d.touchSession(ev, copyQuit)
-	d.observeExactPID(ev)
+	if d.copyEnded(ev) {
+		return
+	}
+	sess := d.Sessions[store.SessionKey(ev.Harness, ev.SessionID)]
+	if sess != nil && (ev.At.Before(sess.RouteAt) || sess.Ended && !ev.At.After(sess.EndedAt)) {
+		switch ev.Kind {
+		case core.KindSessionStart, core.KindSessionEnd:
+			return
+		case core.KindUsageLimit, core.KindTransient, core.KindNeverResume:
+			// A delayed limit still counts, but its old pane may now hold a shell.
+			ev.Location, ev.PID = nil, 0
+			if !sess.Ended {
+				ev.Location, ev.PID = sess.Location, sess.PID
+				if sess.Cwd != "" {
+					ev.Cwd = sess.Cwd
+				}
+			}
+		}
+	} else {
+		sess = d.touchSession(ev)
+		d.observeExactPID(ev)
+	}
 
 	switch ev.Kind {
 	case core.KindActivity:
@@ -431,9 +466,6 @@ func (d *Daemon) Handle(ev core.Event) {
 	case core.KindLimitReset:
 		d.limitLifted(ev)
 	case core.KindSessionEnd:
-		if copyQuit {
-			return // a copy quit, not the process the resume goes to
-		}
 		if j := d.jobFor(ev); j != nil && (j.State == core.StatePending || j.State == core.StateNeedsUser) {
 			if !d.Config.ClosedSessionsTracked() {
 				d.skip(j, "the session closed (track_closed_sessions is off)")

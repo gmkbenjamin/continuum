@@ -85,7 +85,9 @@ func (d *Daemon) runJob(j *core.Job) {
 	// that has ended: its pane belongs to whatever runs there now).
 	sess := d.Sessions[store.SessionKey(j.Harness, j.SessionID)]
 	if sess != nil && !sess.Ended {
-		if sess.Location != nil && (j.Location == nil || sess.LastSeen.After(j.LimitAt)) {
+		if sess.RouteAt.After(j.LimitAt) {
+			j.Location, j.PID = sess.Location, sess.PID
+		} else if sess.Location != nil && (j.Location == nil || sess.LastSeen.After(j.LimitAt)) {
 			j.Location = sess.Location
 		}
 		if sess.PID > 0 {

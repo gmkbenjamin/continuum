@@ -168,19 +168,20 @@ func installSkills(cfg core.Config, r *rules.Rules, bin string, dry bool) []stri
 	return out
 }
 
-// uninstallSkills removes Continuum's skill wherever it is.
-func uninstallSkills(cfg core.Config, dry bool) []string {
-	var out []string
+// removeSkills removes Continuum's skill wherever it is.
+func removeSkills(cfg core.Config, dry bool) error {
 	for _, dir := range allSkillDirs(cfg) {
 		if !ourSkill(dir) {
 			continue
 		}
 		if !dry {
-			_ = os.Remove(skillFile(dir))
+			if err := os.Remove(skillFile(dir)); err != nil && !os.IsNotExist(err) {
+				return err
+			}
 			_ = os.Remove(dir)               // only if nothing else is in it
 			_ = os.Remove(filepath.Dir(dir)) // the skills folder, if install made it and it's empty
 		}
-		out = append(out, fmt.Sprintf("%-10s %s %s", "skill:", map[bool]string{true: "would remove", false: "removed"}[dry], tildePath(dir)))
+		fmt.Printf("%-10s %s %s\n", "skill:", map[bool]string{true: "would remove", false: "removed"}[dry], tildePath(dir))
 	}
-	return out
+	return nil
 }

@@ -8,6 +8,9 @@ other coding agents. When one stops on a usage limit or a temporary API error,
 Continuum waits for the reset and resumes the same conversation. It can resume a
 closed conversation when the agent supports it.
 
+Monitoring, scheduling and quota checks use no model tokens. A resume sends a
+prompt to your agent and the resumed turn uses your plan or API credits as usual.
+
 ```
 You've hit your session limit · resets 10am
                                   ⋮   (Continuum waits)
@@ -17,7 +20,7 @@ You've hit your session limit · resets 10am
 - **Any terminal:** Terminal, iTerm2, Ghostty, VS Code, tmux, screen, zellij, Rex, and more.
 - **Safe:** it types only into the session's own agent, never into a shell, an editor, a
   menu or an approval prompt, and it never retries billing or sign-in errors.
-- **Your agents can control it:** ask one "don't auto-resume this session" or "when you
+- **Optional agent skill:** ask one "don't auto-resume this session" or "when you
   resume, re-run the tests first".
 - **Local:** Continuum keeps session data on your machine. macOS, Linux and Windows.
 
@@ -115,9 +118,9 @@ continuum exclude this            # don't auto-resume it
 continuum message set --session this "Re-run the failing tests, then continue."
 ```
 
-`install` gives Claude Code, Codex and Antigravity a Continuum skill (Grok Build, Muse
-Code, the Cursor CLI and opencode read Claude's), so you can just ask. For other agents, tell them to run `continuum
-agent-guide`.
+Use `continuum update --with-skill` if you want to manage Continuum by asking
+your agent. Agents may include the skill description in their context. New
+installs skip it by default. To remove it, run `continuum update --no-skill`.
 
 ## Supported agents
 

@@ -20,8 +20,16 @@ import (
 func fakeAgent(t *testing.T, dir, name, helpText string) (bin, record string) {
 	bin = filepath.Join(dir, name)
 	record = filepath.Join(dir, name+".calls")
+	commands, options := "Commands:\n", "Options:\n"
+	for _, token := range strings.Fields(helpText) {
+		if strings.HasPrefix(token, "-") {
+			options += "  " + token + "\n"
+		} else {
+			commands += "  " + token + "\n"
+		}
+	}
 	script := `#!/bin/sh
-for a in "$@"; do [ "$a" = "--help" ] && { printf '%s\n' "` + helpText + `"; exit 0; }; done
+for a in "$@"; do [ "$a" = "--help" ] && { printf '%s\n' "` + commands + options + `"; exit 0; }; done
 printf '%s\n' "$PWD" "$@" > "` + record + `"
 `
 	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
@@ -32,6 +40,41 @@ printf '%s\n' "$PWD" "$@" > "` + record + `"
 
 // closed: the session is known to be closed everywhere.
 var closed = &live.State{Checked: true}
+
+func TestSupportedRechecksCommandsBehindLauncher(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "agent")
+	write := func(path, contents string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(contents), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(bin, `#!/bin/sh
+case "$1" in
+  --help) cat "$0.top" ;;
+  queue) echo queue >> "$0.calls"; cat "$0.sub" ;;
+esac
+`)
+	write(bin+".top", "Commands:\n  queue  Queue a message.\n")
+	write(bin+".sub", "Options:\n  --thread <ID>\n")
+	cmd := rules.NativeCommand{RequiresSubcommandHelp: map[string][]string{"queue": {"--thread"}}}
+	if ok, why := Supported(bin, cmd); !ok {
+		t.Fatal(why)
+	}
+	write(bin+".sub", "Options:\n  --other\n")
+	if ok, _ := Supported(bin, cmd); ok {
+		t.Fatal("accepted a removed flag behind the same launcher")
+	}
+	write(bin+".top", "Commands:\n  info  Show queue information.\n")
+	write(bin+".calls", "")
+	if ok, _ := Supported(bin, cmd); ok {
+		t.Fatal("accepted a removed command")
+	}
+	if calls, err := os.ReadFile(bin + ".calls"); err != nil || len(calls) > 0 {
+		t.Fatalf("queried an unlisted command: %q, %v", calls, err)
+	}
+}
 
 func waitFile(path string) string {
 	for i := 0; i < 50; i++ {
@@ -179,7 +222,7 @@ func fakeAttach(t *testing.T, dir, screen string) (bin, record string) {
 	bin = filepath.Join(dir, "claude")
 	record = filepath.Join(dir, "typed")
 	script := `#!/bin/sh
-for a in "$@"; do [ "$a" = "--help" ] && { echo "Commands: attach agents --bg --resume --print"; exit 0; }; done
+for a in "$@"; do [ "$a" = "--help" ] && { printf '%s\n' 'Commands:' '  attach' '  agents' 'Options:' '  --bg' '  --resume' '  --print'; exit 0; }; done
 if [ "$1" = "attach" ]; then
   printf '%s\n' "$2" > "` + record + `.id"
   printf '` + screen + `\n'
@@ -272,7 +315,7 @@ func TestCodexQueueWarningDoesNotResumeAgain(t *testing.T) {
 	bin := filepath.Join(dir, "codex")
 	calls := filepath.Join(dir, "calls")
 	script := `#!/bin/sh
-case "$*" in *--help*) echo 'queue exec resume --thread --message --resume'; exit 0;; esac
+case "$*" in *--help*) printf '%s\n' 'Commands:' '  queue' '  exec' '  resume' 'Options:' '  --thread' '  --message' '  --resume'; exit 0;; esac
 echo "$1" >> "` + calls + `"
 echo 'Warning: message was queued, but could not resume thread t1' >&2
 `

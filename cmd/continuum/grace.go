@@ -62,11 +62,9 @@ func cmdGrace(args []string) error {
 		seconds = int(m * 60)
 	}
 
-	raw := map[string]any{}
-	if data, err := os.ReadFile(p.Config); err == nil && len(strings.TrimSpace(string(data))) > 0 {
-		if err := json.Unmarshal(data, &raw); err != nil {
-			return fmt.Errorf("%s is not valid JSON, not changing it: %w", p.Config, err)
-		}
+	raw, err := configObject(p.Config)
+	if err != nil {
+		return err
 	}
 	grace, _ := raw["native_grace_seconds"].(map[string]any)
 	if grace == nil {
@@ -109,11 +107,9 @@ func describeGrace(sec int) string {
 // setConfigKey sets (or, with value nil, removes) one key in config.json,
 // keeping every other setting in the file.
 func setConfigKey(p core.Paths, key string, value any) error {
-	raw := map[string]any{}
-	if data, err := os.ReadFile(p.Config); err == nil && len(strings.TrimSpace(string(data))) > 0 {
-		if err := json.Unmarshal(data, &raw); err != nil {
-			return fmt.Errorf("%s is not valid JSON, not changing it: %w", p.Config, err)
-		}
+	raw, err := configObject(p.Config)
+	if err != nil {
+		return err
 	}
 	if value == nil {
 		if _, ok := raw[key]; !ok {
@@ -128,4 +124,22 @@ func setConfigKey(p core.Paths, key string, value any) error {
 	}
 	data, _ := json.MarshalIndent(raw, "", "  ")
 	return core.WriteFileAtomic(p.Config, append(data, '\n'), 0o600)
+}
+
+func configObject(path string) (map[string]any, error) {
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return map[string]any{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return nil, fmt.Errorf("%s is not valid JSON, not changing it: %w", path, err)
+	}
+	if raw == nil {
+		return nil, fmt.Errorf("%s must contain a JSON object", path)
+	}
+	return raw, nil
 }

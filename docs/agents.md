@@ -89,7 +89,7 @@ and screen detection in Continuum's wrapper or tmux pane. Only CLI sessions coun
 (Antigravity 2.0 and IDE hooks sharing `~/.gemini/config/hooks.json` are ignored).
 Antigravity sessions are resumed in place.
 
-Continuum's skill in `~/.claude/skills` is read by Grok Build, Muse Code, the Cursor
+Continuum's optional skill in `~/.claude/skills` is read by Grok Build, Muse Code, the Cursor
 CLI and opencode as well as Claude Code.
 
 Print-mode and SDK runs (`claude -p`, Agent SDK scripts, `codex exec`, Codex subagent

@@ -119,15 +119,16 @@ Options:
   --no-shell             Do not add the shell hook. Without it, agents in plain
                          terminals (no tmux etc.) can only be resumed if started
                          with `continuum run`.
-  --no-skill             Don't add the Continuum skill, which lets agents
-                         (Claude Code, Codex, Antigravity) check and control
-                         Continuum for their own session.
+  --no-skill             Remove Continuum's installed agent skill. Monitoring
+                         and auto-resume work without it.
   --only AGENTS          Comma-separated AGENTS to add hooks for, e.g.
                          claude,codex (default: every installed agent that has
                          hooks).
   --standalone           Don't run in the background: no login item, and hooks
                          never start a daemon. Continuum works while `continuum
                          watch` is open in a terminal.
+  --with-skill           Install the optional agent skill. Agents can include
+                         its description in their model context.
   -y                     Same as --yes.
   --yes                  Don't ask for confirmation; go ahead (for scripts).
                          Also -y.
@@ -167,6 +168,10 @@ Usage:
 
 Options:
   --dry-run              Show what would change, and change nothing.
+  --no-skill             Remove Continuum's installed agent skill. Monitoring
+                         and auto-resume work without it.
+  --with-skill           Install the optional agent skill. Agents can include
+                         its description in their model context.
   -y                     Same as --yes.
   --yes                  Don't ask for confirmation; go ahead (for scripts).
                          Also -y.
@@ -1007,7 +1012,7 @@ continuum agent-guide - Print a short guide for agents on controlling Continuum
 Usage:
   continuum agent-guide
 
-  The same guide install gives Claude Code, Codex and Antigravity as a skill. Tell
+  The guide available as a skill with install --with-skill. Tell
   any other agent to run it.
 
 Options:

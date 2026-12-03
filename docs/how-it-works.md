@@ -20,6 +20,8 @@ The details behind the [README](../README.md): how stalls are found, what is che
                                                                                              codex queue --thread <id> --resume
 ```
 
+Built-in monitoring reads session state and schedules retries without starting model turns. Only a delivered resume prompt and the resulting work use model tokens.
+
 **Detection.** Several independent sources each report a stall on their own, so losing
 one doesn't stop Continuum:
 
@@ -30,7 +32,8 @@ one doesn't stop Continuum:
   and no error. The end of that turn is the stall; the work it does meanwhile, and its
   `Stop` hook, aren't the session moving on.
 - Codex records `usage_limit_exceeded`, plus the exact `resets_at` of the exhausted
-  window, in its rollout file.
+  window, in its rollout file. A turn that ends with `rate_limit_exceeded` (for example,
+  a provider token-rate limit) uses the transient retry schedule.
 - Grok Build fires the same hooks (`StopFailure` with `rate_limit`, `server_error`, …),
   from `~/.grok/hooks/continuum.json`, and lists its open sessions in
   `~/.grok/active_sessions.json`. Grok also runs Claude Code's hooks; Continuum tells
@@ -63,7 +66,8 @@ minutes", "in 30s", "resets Nov 14, 6pm", ISO times and weekdays. If no time can
 found, a limit is the account's: Continuum uses the reset another session of the same
 account (same config folder) reported for the same limit, or, if none has, learns it
 from the next one that does. Failing that, it retries with backoff. Transient errors (529 overloaded, 5xx, dropped
-streams) get a short backoff.
+streams and provider token-rate errors) wait 2 minutes before the first resume by default.
+Repeated failures back off to 5, 15, 30 and 60 minutes, subject to the attempt limit.
 
 **Limits that come back early.** A limit can be lifted before the reset it announced:
 you spend a banked limit reset (Claude: claude.ai Settings > Usage, the Desktop app or
@@ -277,8 +281,7 @@ that came due while asleep run as soon as the computer wakes.
 
 ## What install sets up
 
-Everything is under your user account. Nothing needs admin rights, and nothing is sent
-over the network.
+Continuum installs under your user account without admin rights.
 
 | What | Where | Why |
 |---|---|---|
@@ -290,7 +293,7 @@ over the network.
 | Grok Build hooks | `~/.grok/hooks/continuum.json`, a file of Continuum's own: `SessionStart`, `UserPromptSubmit`, `StopFailure`, `Stop`, `SessionEnd` | Grok Build reports stalls, where each session runs, and its process. The prompt-submit hook shows no status line. Grok runs hooks in folders you have trusted. |
 | Muse Code hooks | `~/.config/muse/settings.json`: `SessionStart`, `UserPromptSubmit`, `StopFailure`, `Stop`, `SessionEnd` | Muse Code reports stalls, its sessions and its process. The prompt-submit hook shows no status line. |
 | Cursor CLI hooks | `~/.cursor/hooks.json`: `sessionStart`, `beforeSubmitPrompt`, `afterAgentResponse`, `stop`, `sessionEnd` | The Cursor CLI reports its sessions, when each turn starts, and its replies. |
-| Agent skill | `~/.claude/skills/continuum`, `~/.codex/skills/continuum`, `~/.gemini/config/skills/continuum` (for the agents you have) | Lets agents check and control Continuum for their own session (see [below](#agents-controlling-continuum)). `install --no-skill` leaves it out. |
+| Agent skill | `~/.claude/skills/continuum`, `~/.codex/skills/continuum`, `~/.gemini/config/skills/continuum` (for the agents you have) | Lets agents check and control Continuum for their own session (see [below](#agents-controlling-continuum)). Opt in with `install --with-skill`. |
 | Shell hook | A marked block in `~/.zshrc`, `~/.bashrc` or fish's `conf.d/continuum.fish` | Runs interactive `claude`, `codex` and other installed agents under the wrapper, so Continuum can type into them. |
 | Login item (background mode only) | macOS: `~/Library/LaunchAgents/dev.continuum.daemon.plist`. Linux: `~/.config/systemd/user/continuum.service`. Windows: scheduled task "Continuum". | Starts the background daemon when you log in. |
 | Backups | `<file>.continuum-backup-<date-time>` next to each file it changes | Your file as it was before Continuum touched it. |
@@ -344,12 +347,13 @@ Muse Code's `MUSE_SESSION_ID`, Antigravity's `ANTIGRAVITY_CONVERSATION_ID`), els
 wrapper or pane it runs in, matched against what its hooks reported. Run outside an
 agent, `this` is an error.
 
-`install` gives agents that read skills a short Continuum skill, so you can simply ask
+`install --with-skill` gives agents that read skills a short Continuum skill, so you can simply ask
 ("don't auto-resume this session", "when you resume, re-run the tests first"):
 `~/.claude/skills/continuum` (Claude Code, and Grok Build, Muse Code, the Cursor CLI
 and opencode, which read Claude's skills),
 `~/.codex/skills/continuum` and `~/.gemini/config/skills/continuum` (Antigravity).
-`install --no-skill` leaves them out. `continuum agent-guide` prints the same guide for
+New installs omit the skill by default to avoid adding its description to agent context.
+Use `continuum update --no-skill` to remove a previously installed Continuum skill. `continuum agent-guide` prints the same guide for
 any other agent.
 
 ## Troubleshooting

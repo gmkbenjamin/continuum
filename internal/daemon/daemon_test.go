@@ -516,6 +516,34 @@ func TestTransientAndUnknownBackoff(t *testing.T) {
 	}
 }
 
+func TestCodexRateLimitDelayedResume(t *testing.T) {
+	h := setup(t)
+	ev := core.Event{Harness: "codex", Kind: core.KindTransient, SessionID: "c1", At: h.now, Source: "rollout"}
+	h.d.Handle(ev)
+	h.advance(2*time.Minute - time.Second)
+	if len(h.delivered) != 0 {
+		t.Fatal("resumed before the rate-limit delay elapsed")
+	}
+	h.advance(time.Second)
+	if len(h.delivered) != 1 {
+		t.Fatalf("got %d resumes at first deadline", len(h.delivered))
+	}
+	h.now = h.now.Add(time.Second)
+	ev.At = h.now
+	h.d.Handle(ev)
+	j := h.d.Jobs["codex:c1"]
+	if !j.DueAt.Equal(h.now.Add(5 * time.Minute)) {
+		t.Fatalf("second deadline %v, want five minutes after next failure", j.DueAt)
+	}
+	h.advance(4 * time.Minute)
+	ev.Kind, ev.At = core.KindActivity, h.now
+	h.d.Handle(ev)
+	h.advance(time.Minute)
+	if len(h.delivered) != 1 || j.State != core.StateSkipped {
+		t.Fatalf("manual continuation during backoff: resumes=%d state=%s", len(h.delivered), j.State)
+	}
+}
+
 func TestRetryThenFail(t *testing.T) {
 	h := setup(t)
 	h.fail = errors.New("pane gone")

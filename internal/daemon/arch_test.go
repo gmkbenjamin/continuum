@@ -596,3 +596,60 @@ func TestMergePrefersDelayedAuthoritativeTimeAndReset(t *testing.T) {
 		t.Fatalf("authoritative reset failed to replace a screen estimate: %+v", j)
 	}
 }
+
+func TestSnapshotCountsConfirmedOpenSessions(t *testing.T) {
+	h := setup(t)
+	d := h.d
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Config.Binaries = map[string]string{"muse": bin, "claude": bin}
+	d.Config.Harnesses = map[string]bool{}
+	for _, name := range d.Rules.HarnessNames() {
+		d.Config.Harnesses[name] = name == "muse" || name == "claude" || name == "codex"
+	}
+
+	loc := &core.Location{Kind: "wrapper", Target: "switched"}
+	makeLiveWrapper(t, d.Paths, loc.Target)
+	if err := store.SaveJSON(filepath.Join(d.Paths.Wrappers, loc.Target, "meta.json"), deliver.WrapperInfo{Harness: "codex", Cwd: "/work"}); err != nil {
+		t.Fatal(err)
+	}
+	d.Instances[loc.Target] = &store.Instance{ActiveSessionID: "current"}
+	for _, id := range []string{"current", "previous", "same-folder"} {
+		d.Sessions["codex:"+id] = &store.Session{
+			Harness: "codex", SessionID: id, Cwd: "/work", Location: loc, LastSeen: h.now,
+		}
+	}
+	d.Sessions["codex:previous"].PID = deadPID
+	d.Sessions["codex:desktop"] = &store.Session{
+		Harness: "codex", SessionID: "desktop", Entrypoint: "codex-desktop", LastSeen: h.now,
+	}
+	finder := &live.Finder{
+		Run: func(_ time.Duration, args ...string) (string, error) {
+			if args[1] == "agents" {
+				return `[{"sessionId":"dormant","kind":"BG"}]`, nil
+			}
+			return `{"sessions":[{"sessionId":"muse-live","openedBy":"tui"}]}`, nil
+		},
+		HelpOK: func(string, []string) bool { return true },
+		Procs: func() ([]proc.Process, error) {
+			return []proc.Process{
+				{PID: deadPID, Args: []string{"codex", "resume", "previous"}, Line: "codex resume previous"},
+				{PID: deadPID + 1, Line: "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT"},
+			}, nil
+		},
+		Cwd: func(int) string { return "/work" },
+	}
+	snap := buildSnapshot(d.Paths, d.Config, d.Rules, d.Sessions, d.Jobs, d.Instances, d.Compat, h.now, finder)
+	if len(snap.Sessions) != 6 {
+		t.Fatalf("expected six sessions, got %+v", snap.Sessions)
+	}
+	for _, s := range snap.Sessions {
+		open := s.ID == "current" || s.ID == "muse-live"
+		checked := open || s.ID == "dormant"
+		if s.Open != open || s.Checked != checked || (s.Location != nil) != (s.ID == "current") {
+			t.Errorf("incorrect session evidence: %+v", s)
+		}
+	}
+}

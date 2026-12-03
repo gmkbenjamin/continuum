@@ -228,7 +228,9 @@ func warnCapabilities(d *daemon.Daemon) {
 	}
 }
 
-func cmdStart() error {
+func cmdStart() error { return startDaemonFrom(self()) }
+
+func startDaemonFrom(bin string) error {
 	p := core.GetPaths()
 	if err := p.Ensure(); err != nil {
 		return err
@@ -238,13 +240,24 @@ func cmdStart() error {
 		fmt.Println("continuum daemon is already running")
 		return nil
 	}
-	pid, err := proc.StartDetached([]string{self(), "daemon"}, p.Home, deliver.CleanEnv(os.Environ()), p.Home+"/daemon.stderr.log")
+	pid, err := proc.StartDetached([]string{bin, "daemon"}, p.Home, deliver.CleanEnv(os.Environ()), p.Home+"/daemon.stderr.log")
 	if err != nil {
 		return err
 	}
-	for i := 0; i < 30; i++ {
-		if daemonRunning(p) {
-			fmt.Printf("continuum daemon started (pid %d)\n", pid)
+	if err := waitForDaemon(p, pid); err != nil {
+		return err
+	}
+	fmt.Printf("continuum daemon started (pid %d)\n", pid)
+	return nil
+}
+
+// The daemon writes its PID only after loading state. The service manager
+// launches it asynchronously and doesn't supply the PID to the installer.
+func waitForDaemon(p core.Paths, expectedPID int) error {
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
+		data, _ := os.ReadFile(p.PID)
+		pid, _ := strconv.Atoi(strings.TrimSpace(string(data)))
+		if pid > 0 && (expectedPID == 0 || pid == expectedPID) && proc.Alive(pid) && daemonRunning(p) {
 			return nil
 		}
 		time.Sleep(100 * time.Millisecond)
@@ -730,7 +743,13 @@ func cmdStatus(args []string) error {
 	if len(rows) == 0 {
 		fmt.Println("No open agent sessions right now.")
 	} else {
-		fmt.Println("Sessions:")
+		open := 0
+		for _, row := range rows {
+			if row.Open {
+				open++
+			}
+		}
+		fmt.Printf("Sessions (%d confirmed open, %d listed):\n", open, len(rows))
 		printSessionTable(os.Stdout, rows, false)
 	}
 	// Resumes not tied to a listed session (e.g. found on screen in a pane).

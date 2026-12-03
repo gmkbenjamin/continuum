@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/continuum-dev/continuum/internal/core"
@@ -413,44 +412,21 @@ func paneAgent(r *rules.Rules, h *rules.Harness, job *core.Job, loc *core.Locati
 	return top[0], paneOther
 }
 
-// capability cache: binary path+mtime -> help text.
-var (
-	helpMu    sync.Mutex
-	helpCache = map[string]string{}
-)
-
-func helpText(bin string, sub ...string) string {
-	key := bin + " " + strings.Join(sub, " ")
-	if st, err := os.Stat(bin); err == nil {
-		key += "@" + st.ModTime().String()
-	}
-	helpMu.Lock()
-	if v, ok := helpCache[key]; ok {
-		helpMu.Unlock()
-		return v
-	}
-	helpMu.Unlock()
-	argv := append([]string{bin}, sub...)
-	argv = append(argv, "--help")
-	out, _ := proc.Run(20*time.Second, "", argv...)
-	helpMu.Lock()
-	helpCache[key] = out
-	helpMu.Unlock()
-	return out
-}
-
 // Supported reports whether bin offers everything cmd needs.
 func Supported(bin string, cmd rules.NativeCommand) (bool, string) {
-	top := helpText(bin)
+	top := proc.CurrentHelp(bin)
 	for _, tok := range cmd.RequiresHelp {
-		if !strings.Contains(top, tok) {
+		if !proc.HelpLists(top, tok) {
 			return false, fmt.Sprintf("%s --help has no %q", filepath.Base(bin), tok)
 		}
 	}
 	for sub, toks := range cmd.RequiresSubcommandHelp {
-		txt := helpText(bin, sub)
+		if !proc.HelpLists(top, sub) {
+			return false, fmt.Sprintf("%s --help has no %q", filepath.Base(bin), sub)
+		}
+		txt := proc.CurrentHelp(bin, sub)
 		for _, tok := range toks {
-			if !strings.Contains(txt, tok) {
+			if !proc.HelpLists(txt, tok) {
 				return false, fmt.Sprintf("%s %s --help has no %q", filepath.Base(bin), sub, tok)
 			}
 		}

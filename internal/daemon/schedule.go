@@ -148,7 +148,7 @@ func (d *Daemon) partOfReply(ev core.Event, sess *store.Session) bool {
 	return ok && ev.At.Sub(r.at).Abs() <= replyWindow && replyHas(r.text, ev.Hit)
 }
 
-func (d *Daemon) touchSession(ev core.Event, copyQuit bool) *store.Session {
+func (d *Daemon) touchSession(ev core.Event) *store.Session {
 	if ev.SessionID == "" {
 		return nil
 	}
@@ -158,17 +158,19 @@ func (d *Daemon) touchSession(ev core.Event, copyQuit bool) *store.Session {
 		s = &store.Session{Harness: ev.Harness, SessionID: ev.SessionID}
 		d.Sessions[key] = s
 	}
-	if copyQuit {
-		// Another process holding the same conversation quit (an out-of-
-		// date copy): the session still runs where the hooks last heard
-		// from it, so its record stays as it is.
-		d.debugf("%s:%s: a copy in pid %d quit; the session is still open in pid %d", ev.Harness, short(ev.SessionID), ev.PID, s.PID)
-		return s
-	}
 	if s.Ended && ev.Kind != core.KindSessionStart && !ev.At.After(s.EndedAt) {
 		// From before it ended, delivered late (hooks run concurrently): it
 		// doesn't reopen the session or move it back to its old pane.
 		return s
+	}
+	if ev.Kind == core.KindSessionStart || ev.PID > 0 && s.PID > 0 && ev.PID != s.PID {
+		// A reopened session can be in a plain terminal with no pane ID.
+		if old := s.Location; old != nil && old.Kind == "wrapper" && old.String() != ev.Location.String() {
+			if inst := d.Instances[old.Target]; inst != nil && inst.ActiveSessionID == ev.SessionID && !ev.At.Before(inst.ActiveSessionAt) {
+				inst.ActiveSessionID, inst.ActiveSessionAt = "", ev.At
+			}
+		}
+		s.PID, s.Location = ev.PID, ev.Location
 	}
 	if ev.Cwd != "" {
 		s.Cwd = ev.Cwd
@@ -190,6 +192,9 @@ func (d *Daemon) touchSession(ev core.Event, copyQuit bool) *store.Session {
 	}
 	if ev.TurnStart && ev.At.After(s.TurnAt) {
 		s.TurnAt = ev.At
+	}
+	if ev.Kind == core.KindSessionStart || ev.Kind == core.KindSessionEnd || ev.Location != nil || ev.PID > 0 || ev.TurnStart && strings.HasPrefix(ev.Source, "hook:") {
+		s.RouteAt = ev.At
 	}
 	switch {
 	case ev.Kind == core.KindSessionEnd:
@@ -518,12 +523,6 @@ func (d *Daemon) limitEvent(ev core.Event, sess *store.Session) {
 		}
 	}
 	if sess != nil {
-		if nj.Location == nil {
-			nj.Location = sess.Location
-		}
-		if nj.PID == 0 {
-			nj.PID = sess.PID
-		}
 		if nj.Cwd == "" {
 			nj.Cwd = sess.Cwd
 		}

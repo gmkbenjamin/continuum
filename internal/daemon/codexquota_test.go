@@ -2,7 +2,9 @@ package daemon
 
 import (
 	"bufio"
+	"encoding/json"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -125,5 +127,26 @@ func TestReadCodexQuotaReplySkipsNotifications(t *testing.T) {
 	}
 	if snapshot.AccountID != "test-account" || snapshot.Allowed == nil || !*snapshot.Allowed || snapshot.Buckets["codex"].Primary.ResetsAt != 1795000000 {
 		t.Fatalf("unexpected result: %+v", snapshot)
+	}
+}
+
+func TestQuotaCheckOnlyReadsAccountLimits(t *testing.T) {
+	var requests strings.Builder
+	_, err := queryCodexQuota(&requests, strings.NewReader(`{"id":1,"result":{}}
+{"id":2,"result":{"accountId":"test"}}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var methods []string
+	for line := range strings.Lines(requests.String()) {
+		var req struct{ Method string }
+		if err := json.Unmarshal([]byte(line), &req); err != nil {
+			t.Fatal(err)
+		}
+		methods = append(methods, req.Method)
+	}
+	if !slices.Equal(methods, []string{"initialize", "initialized", "account/rateLimits/read"}) {
+		t.Fatalf("unexpected quota-check requests: %v", methods)
 	}
 }

@@ -3,6 +3,7 @@ package daemon
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -153,5 +154,88 @@ func TestNamedControlCannotMatchNewJobsByPrefix(t *testing.T) {
 	h.d.control("cancel abcd", "claude:abcd1")
 	if h.d.Jobs["claude:abcd1"].State != core.StateCancelled || h.d.Jobs["claude:abcd2"].State != core.StatePending {
 		t.Fatal("named cancel affected a second conversation")
+	}
+}
+
+func TestRestartPreservesUnreadableState(t *testing.T) {
+	for _, name := range []string{"jobs.json", "sessions.json", "instances.json", "offsets.json"} {
+		t.Run(name, func(t *testing.T) {
+			h := setup(t)
+			path := filepath.Join(h.d.Paths.Home, name)
+			cases := []string{"", "{", "[]", " null\n"}
+			if name == "sessions.json" {
+				cases = append(cases, `{"claude:x":null}`)
+			}
+			for _, broken := range cases {
+				if err := os.WriteFile(path, []byte(broken), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := New(h.d.Paths); err == nil || !strings.Contains(err.Error(), path) {
+					t.Fatalf("invalid %s: %v", name, err)
+				}
+				if data, err := os.ReadFile(path); err != nil || string(data) != broken {
+					t.Fatalf("lost original %s: %q (%v)", name, data, err)
+				}
+			}
+			if err := os.WriteFile(path, []byte("{}"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := New(h.d.Paths); err != nil {
+				t.Fatalf("restart after repair: %v", err)
+			}
+		})
+	}
+}
+
+func TestDelayedHooksKeepCurrentSessionRoute(t *testing.T) {
+	h := setup(t)
+	limit := limitEvent(h, "reopened", time.Hour)
+	opened := limit
+	opened.Kind, opened.At = core.KindSessionStart, limit.At.Add(time.Minute)
+	opened.Location, opened.PID = &core.Location{Kind: "tmux", Target: "%2"}, 23456
+	h.d.Handle(opened)
+	h.d.Handle(limit)
+	j := h.d.Jobs["claude:reopened"]
+	if j == nil || j.Location != opened.Location || j.PID != opened.PID {
+		t.Fatalf("late limit routed to the old pane: %+v", j)
+	}
+	end := limit
+	end.Kind = core.KindSessionEnd
+	h.d.Handle(end)
+	s := h.d.Sessions[j.Key]
+	if s.Ended || s.Location != opened.Location || j.Location != opened.Location || j.PID != opened.PID {
+		t.Fatalf("old end cleared the reopened session: %+v, %+v", s, j)
+	}
+	end.At = opened.At.Add(time.Second)
+	h.d.Handle(end)
+	h.d.Handle(opened)
+	if !s.Ended || !s.EndedAt.Equal(end.At) || j.Location != nil {
+		t.Fatalf("old start reopened a closed session: %+v, %+v", s, j)
+	}
+}
+
+func TestLimitFirstReadAfterSessionEndHasNoTerminalRoute(t *testing.T) {
+	h := setup(t)
+	limit := limitEvent(h, "closed-before-scan", time.Hour)
+	end := limit
+	end.Kind, end.At = core.KindSessionEnd, limit.At.Add(time.Second)
+	h.d.Handle(end)
+	h.d.Handle(limit)
+	if job := h.d.Jobs["claude:closed-before-scan"]; job == nil || job.Location != nil || job.PID != 0 || job.State != core.StatePending {
+		t.Fatalf("late limit on a closed session: %+v", job)
+	}
+}
+
+func TestReopenedSessionLeavesPreviousPane(t *testing.T) {
+	h := setup(t)
+	limit := limitEvent(h, "plain-terminal", time.Minute)
+	h.d.Handle(limit)
+	open := limit
+	open.At, open.Kind, open.Location, open.PID = limit.At.Add(time.Second), core.KindSessionStart, nil, 0
+	h.d.Handle(open)
+	j := h.d.Jobs["claude:plain-terminal"]
+	h.advance(3 * time.Minute)
+	if j.Location != nil || j.PID != 0 {
+		t.Fatalf("reopened in a plain terminal but still routed to %+v, pid %d", j.Location, j.PID)
 	}
 }

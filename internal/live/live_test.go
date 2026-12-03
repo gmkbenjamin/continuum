@@ -296,3 +296,29 @@ func TestActiveSince(t *testing.T) {
 		}
 	}
 }
+
+func TestUnlistedSessionCommandsNeverRun(t *testing.T) {
+	r, err := rules.Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, agent := range []string{"claude", "muse"} {
+		h := r.Harness(agent)
+		f := finder(t, nil, "", nil)
+		f.HelpOK = func(_ string, tokens []string) bool {
+			for _, token := range tokens {
+				if !proc.HelpLists("Options:\n  --agents <json>  Configure agents and sessions.\nCommands:\n  manage  List active\n          sessions and agents.\n", token) {
+					return false
+				}
+			}
+			return true
+		}
+		f.Run = func(time.Duration, ...string) (string, error) {
+			t.Fatalf("%s was launched with an unlisted command", agent)
+			return "", nil
+		}
+		q := Query{Bin: agent, SessionID: "test", Homes: map[string]string{"claude_home": t.TempDir()}}
+		f.List(h, q)
+		f.Lookup(h, q)
+	}
+}

@@ -12,7 +12,6 @@ package main
 //   ~/.continuum (binary, data)     install        -                   uninstall --purge
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -39,13 +38,17 @@ type installOptions struct {
 	Update                    bool // re-applying a previous install
 }
 
+const withSkillHelp = "Install the optional agent skill. Agents can include its description in their model context."
+const noSkillHelp = "Remove Continuum's installed agent skill. Monitoring and auto-resume work without it."
+
 func cmdInstall(args []string) error {
 	fs := newFlagSet("install")
 	noService := fs.Bool("no-service", false, "Do not add the login item; the daemon is started now but not at the next login.")
 	noCopy := fs.Bool("no-copy", false, "Use this binary where it is instead of copying it to ~/.continuum/bin.")
 	dry := fs.Bool("dry-run", false, "Show what would change, and change nothing.")
 	only := fs.String("only", "", "Comma-separated `AGENTS` to add hooks for, e.g. claude,codex (default: every installed agent that has hooks).")
-	noSkill := fs.Bool("no-skill", false, "Don't add the Continuum skill, which lets agents (Claude Code, Codex, Antigravity) check and control Continuum for their own session.")
+	withSkill := fs.Bool("with-skill", false, withSkillHelp)
+	noSkill := fs.Bool("no-skill", false, noSkillHelp)
 	noShell := fs.Bool("no-shell", false, "Do not add the shell hook. Without it, agents in plain terminals (no tmux etc.) can only be resumed if started with `continuum run`.")
 	standalone := fs.Bool("standalone", false, "Don't run in the background: no login item, and hooks never start a daemon. Continuum works while `continuum watch` is open in a terminal.")
 	background := fs.Bool("background", false, "Run in the background, started at login (the default; skips the question).")
@@ -54,10 +57,13 @@ func cmdInstall(args []string) error {
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
+	if *noSkill && *withSkill {
+		return errors.New("choose either --with-skill or --no-skill")
+	}
 	if *standalone && *background {
 		return errors.New("choose either --standalone or --background")
 	}
-	o := installOptions{Copy: !*noCopy, Shell: !*noShell, Service: !*noService, Only: *only, Standalone: *standalone, NoSkill: *noSkill}
+	o := installOptions{Copy: !*noCopy, Shell: !*noShell, Service: !*noService, Only: *only, Standalone: *standalone, NoSkill: !*withSkill}
 	if !*standalone && !*background && !*yes && !*dry && stdinIsTerminal() {
 		s, err := askMode(os.Stdin)
 		if err != nil {
@@ -71,11 +77,22 @@ func cmdInstall(args []string) error {
 	return planAndInstall(o, *dry, *yes, "Continuum will make these changes:", "Install Continuum?")
 }
 
+func installSettings(p core.Paths) (core.Config, *rules.Rules, error) {
+	cfg, err := core.LoadConfig(p.Config)
+	if err != nil {
+		return cfg, nil, fmt.Errorf("load %s: %w", p.Config, err)
+	}
+	r, err := rules.Cached(p.Rules)
+	return cfg, r, err
+}
+
 // planAndInstall shows what install (or update) will do, asks, and does it.
 func planAndInstall(o installOptions, dry, yes bool, title, question string) error {
 	p := core.GetPaths()
-	cfg, _ := core.LoadConfig(p.Config)
-	r, _ := rules.Cached(p.Rules)
+	cfg, r, err := installSettings(p)
+	if err != nil {
+		return err
+	}
 	printPlan(os.Stdout, title, installPlanItems(o, p, cfg, r), installFooter)
 	if dry {
 		fmt.Println("(dry run: nothing was changed)")
@@ -100,6 +117,8 @@ func installOptionsFromRecord(rec *daemon.Install) installOptions {
 
 func cmdUpdate(args []string) error {
 	fs := newFlagSet("update")
+	withSkill := fs.Bool("with-skill", false, withSkillHelp)
+	noSkill := fs.Bool("no-skill", false, noSkillHelp)
 	dry := fs.Bool("dry-run", false, "Show what would change, and change nothing.")
 	yes := fs.Bool("yes", false, "Don't ask for confirmation; go ahead (for scripts). Also -y.")
 	fs.BoolVar(yes, "y", false, "Same as --yes.")
@@ -112,6 +131,12 @@ func cmdUpdate(args []string) error {
 		return errors.New("Continuum is not installed here; run `continuum install`")
 	}
 	o := installOptionsFromRecord(rec)
+	if *noSkill && *withSkill {
+		return errors.New("choose either --with-skill or --no-skill")
+	}
+	if *noSkill || *withSkill {
+		o.NoSkill = *noSkill
+	}
 	title := fmt.Sprintf("Updating Continuum %s → %s, with the choices you made at install. These changes will be made:", orUnknown(rec.Version), core.Version)
 	return planAndInstall(o, *dry, *yes, title, "Update Continuum?")
 }
@@ -128,10 +153,15 @@ func doInstall(o installOptions) error {
 	if err := p.Ensure(); err != nil {
 		return err
 	}
-	cfg, _ := core.LoadConfig(p.Config)
-	r, _ := rules.Cached(p.Rules)
+	cfg, r, err := installSettings(p)
+	if err != nil {
+		return err
+	}
 	if !o.Dry {
-		cfg = pinAgentHomes(p, cfg)
+		cfg, err = pinAgentHomes(p, cfg)
+		if err != nil {
+			return err
+		}
 	}
 	bin := self()
 	if o.Copy {
@@ -189,7 +219,11 @@ func doInstall(o installOptions) error {
 			fmt.Println(line)
 		}
 	}
-	if !o.NoSkill && r != nil {
+	if o.NoSkill {
+		if err := removeSkills(cfg, o.Dry); err != nil {
+			return err
+		}
+	} else if r != nil {
 		for _, line := range installSkills(cfg, r, bin, o.Dry) {
 			fmt.Println(line)
 		}
@@ -199,30 +233,38 @@ func doInstall(o installOptions) error {
 	// until you start it or log in again. A fresh install starts it.
 	keepStopped := o.Update && stoppedByUser(p) && !daemonRunning(p)
 	if !o.Dry {
-		rec, _ := json.MarshalIndent(daemon.Install{
+		if err := saveInstall(p, &daemon.Install{
 			Bin: bin, Hooks: hooked, At: time.Now(), Version: core.Version,
 			Shell: o.Shell, Service: o.Service, Copy: o.Copy, Only: o.Only, Standalone: o.Standalone, NoAutostart: o.NoAutostart, NoSkill: o.NoSkill,
-		}, "", "  ")
-		_ = core.WriteFileAtomic(daemon.InstallPath(p), append(rec, '\n'), 0o600)
+		}); err != nil {
+			return fmt.Errorf("save install record: %w", err)
+		}
 		// A daemon still running an older binary would keep old behaviour:
 		// stop it so the new one takes over (or, in standalone mode, so
 		// nothing runs in the background).
 		if wasRunning = daemonRunning(p); wasRunning {
-			stopDaemon(p)
+			stopRunning(p)
+			if daemonRunning(p) {
+				return errors.New("the previous daemon is still running; retry the update after it stops")
+			}
 			if o.Standalone {
 				fmt.Println("daemon:    background daemon stopped (standalone mode)")
-			} else {
-				fmt.Println("daemon:    restarted with this version")
 			}
 		}
 		if o.Standalone || o.NoAutostart {
-			_ = setConfigKey(p, "autostart_daemon", false)
-			if service.Installed(p) {
-				_ = service.Uninstall(p)
+			if err := setConfigKey(p, "autostart_daemon", false); err != nil {
+				return err
+			}
+			if serviceInstalled(p) {
+				if err := serviceUninstall(p); err != nil {
+					return err
+				}
 				fmt.Println("service:   login item removed (" + map[bool]string{true: "standalone mode", false: "auto-start is off"}[o.Standalone] + ")")
 			}
 		} else {
-			_ = setConfigKey(p, "autostart_daemon", nil)
+			if err := setConfigKey(p, "autostart_daemon", nil); err != nil {
+				return err
+			}
 		}
 	}
 	if o.Standalone {
@@ -230,7 +272,9 @@ func doInstall(o installOptions) error {
 	} else if o.NoAutostart {
 		// started by hand only: keep it running if it was
 		if wasRunning && !o.Dry {
-			_ = startDaemon()
+			if startErr := startDaemon(bin); startErr != nil {
+				return startErr
+			}
 		}
 	} else if o.Service {
 		if o.Dry {
@@ -242,12 +286,19 @@ func doInstall(o installOptions) error {
 			} else if len(plan.Commands) > 0 {
 				fmt.Println("service:   would run", strings.Join(plan.Commands[0], " "))
 			}
-		} else if plan, err := service.Install(bin, p, !keepStopped); err != nil {
-			fmt.Println("service:   not installed:", err)
+		} else if plan, err := serviceInstall(bin, p, !keepStopped); err != nil {
 			if !keepStopped {
-				_ = startDaemon()
+				if startErr := startDaemon(bin); startErr != nil {
+					return errors.Join(err, startErr)
+				}
 			}
+			return fmt.Errorf("install login item: %w", err)
 		} else {
+			if !keepStopped {
+				if err := waitForDaemon(p, 0); err != nil {
+					return err
+				}
+			}
 			where := plan.File
 			if where == "" {
 				where = "scheduled task Continuum"
@@ -255,7 +306,9 @@ func doInstall(o installOptions) error {
 			fmt.Println("service:   starts at login via", tildePath(where))
 		}
 	} else if !o.Dry && !keepStopped {
-		_ = startDaemon()
+		if startErr := startDaemon(bin); startErr != nil {
+			return startErr
+		}
 	}
 	if keepStopped && !o.Dry {
 		fmt.Println("daemon:    left stopped, as you stopped it (`continuum start` starts it)")
@@ -299,7 +352,7 @@ func doInstall(o installOptions) error {
 // ($CLAUDE_CONFIG_DIR, $CODEX_HOME, $GROK_HOME). The daemon started at login
 // doesn't see those variables: without this it would watch the default
 // folders, and put hooks back into a settings file you don't use.
-func pinAgentHomes(p core.Paths, cfg core.Config) core.Config {
+func pinAgentHomes(p core.Paths, cfg core.Config) (core.Config, error) {
 	home, _ := os.UserHomeDir()
 	for _, a := range []struct {
 		key, env, name, def string
@@ -335,13 +388,12 @@ func pinAgentHomes(p core.Paths, cfg core.Config) core.Config {
 			continue // the default: nothing to note
 		}
 		if err := setConfigKey(p, a.key, dir); err != nil {
-			fmt.Printf("%-10s %v\n", "settings:", err)
-			continue
+			return cfg, err
 		}
 		*a.set = dir
 		fmt.Printf("%-10s %s's folder is %s ($%s); noted in config.json for the daemon\n", "settings:", a.name, tildePath(dir), a.env)
 	}
-	return cfg
+	return cfg, nil
 }
 
 // stopDaemon stops a running daemon quietly.
@@ -427,8 +479,8 @@ func cmdUninstall(args []string) error {
 		}
 	}
 	// The agents' Continuum skill.
-	for _, line := range uninstallSkills(cfg, false) {
-		fmt.Println(line)
+	if err := removeSkills(cfg, false); err != nil {
+		return err
 	}
 	// 3. Shell hook blocks, in every shell's startup file.
 	for _, line := range uninstallShell(false) {

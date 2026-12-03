@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-var Version = "0.20.2"
+var Version = "0.20.3"
 
 // Location says where an agent is running so input can be delivered to it
 // without focusing any window.
@@ -327,8 +327,14 @@ func LoadConfig(path string) (Config, error) {
 		}
 		return c, err
 	}
-	err = json.Unmarshal(data, &c)
-	return c, err
+	var parsed *Config
+	if err := json.Unmarshal(data, &parsed); err != nil {
+		return c, err
+	}
+	if parsed == nil {
+		return c, fmt.Errorf("%s must contain a JSON object", path)
+	}
+	return *parsed, nil
 }
 
 func b(p *bool, def bool) bool {

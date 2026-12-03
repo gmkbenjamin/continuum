@@ -2,6 +2,14 @@
 
 All notable changes to Continuum. Versions follow [Semantic Versioning](https://semver.org).
 
+## [0.20.3] - 2026-12-04
+
+- Recognize Codex provider token-rate errors in rollouts and terminal output. Wait two minutes before the first retry by default, then back off on repeated failures.
+- Show the confirmed open count in `continuum status` and label scheduled sessions whose open state is unknown. Count sessions that Muse lists without a PID. A running desktop app or a terminal that switched conversations no longer inflates the count.
+- Make the agent skill opt-in for new installs. Existing installs can remove it with `continuum update --no-skill`. Built-in monitoring and quota checks use no model tokens. A delivered resume uses the agent's normal allowance.
+- Check the agent's advertised commands before querying its sessions or quota. Ignore command names that appear only in help prose.
+- Preserve the current delivery route when older session events arrive. Report unreadable settings and daemon state. Verify that the installed daemon starts successfully after an update.
+
 ## [0.20.2] - 2026-12-02
 
 - Hold interrupted deliveries for manual review and keep spool events until their state is saved.

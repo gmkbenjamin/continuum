@@ -176,6 +176,13 @@ func sessionState(s knownSession, j *core.Job, covered bool, now time.Time) (str
 	}
 	switch phase {
 	case daemon.PhaseScheduled:
+		if !s.Open && !s.Checked {
+			kind, label := "limit", "usage limit"
+			if j.Kind == core.KindTransient {
+				kind, label = "outage", "API error"
+			}
+			return kind, label + " · open status unknown · retry scheduled " + whenShort(j.DueAt, now)
+		}
 		if j.Kind == core.KindTransient {
 			return "outage", "API error · retrying " + whenShort(j.DueAt, now)
 		}

@@ -206,9 +206,9 @@ func installPlanItems(o installOptions, p core.Paths, cfg core.Config, r *rules.
 		st, _ := hooks.Status(t, bin)
 		it := planItem{What: h.DisplayName + " hooks", Path: t.Path}
 		purpose := map[string]string{
-			"claude": "lets Claude Code (terminal, IDE and Desktop) tell Continuum when a session stalls on a limit, and where it runs",
-			"codex":  "lets Codex tell Continuum when a session starts and stops, and where it runs",
-			"grok":   "lets Grok Build tell Continuum when a session stalls on a limit, and where it runs (a file of Continuum's own; Grok asks you to trust a folder before its hooks run there)",
+			"claude":      "lets Claude Code (terminal, IDE and Desktop) tell Continuum when a session stalls on a limit, and where it runs",
+			"codex":       "lets Codex tell Continuum when a session starts and stops, and where it runs",
+			"grok":        "lets Grok Build tell Continuum when a session stalls on a limit, and where it runs (a file of Continuum's own; Grok asks you to trust a folder before its hooks run there)",
 			"muse":        "lets Muse Code tell Continuum when a session stalls on a limit, and where it runs",
 			"cursor":      "lets the Cursor CLI tell Continuum when a session starts and ends, and where it runs",
 			"antigravity": "lets Antigravity CLI tell Continuum when a session starts, runs or hits a limit, and where it runs",
@@ -258,7 +258,13 @@ func installPlanItems(o installOptions, p core.Paths, cfg core.Config, r *rules.
 		}
 	}
 
-	if !o.NoSkill && r != nil {
+	if o.NoSkill {
+		for _, dir := range allSkillDirs(cfg) {
+			if ourSkill(dir) {
+				items = append(items, planItem{Action: "remove", What: "agent skill", Path: skillFile(dir), Purpose: "remove Continuum's guide from the agent's skill list"})
+			}
+		}
+	} else if r != nil {
 		for _, t := range skillTargets(cfg, r) {
 			act := "create"
 			switch {
@@ -337,7 +343,7 @@ func hookCommandNames() []string {
 }
 
 var installFooter = []string{
-	"Continuum works entirely on this computer: it sends nothing anywhere.",
+	"Continuum monitors sessions locally. Codex quota checks read account limits without starting a model turn.",
 	"Everything above is undone by `continuum uninstall`.",
 }
 

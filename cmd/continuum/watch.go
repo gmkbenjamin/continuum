@@ -54,8 +54,6 @@ func runDaemon(o daemonOptions) error {
 		// Started at login: `continuum stop` lasted until now.
 		_ = os.Remove(stoppedPath(p))
 	}
-	_ = os.WriteFile(p.PID, []byte(strconv.Itoa(os.Getpid())), 0o600)
-	defer os.Remove(p.PID)
 	exportAgentHomes(cfg)
 	_ = os.WriteFile(p.BinRecord, []byte(self()), 0o600)
 
@@ -73,11 +71,17 @@ func runDaemon(o daemonOptions) error {
 		sinks = append(sinks, logx.Sink{W: os.Stdout, Level: level, Human: true, Color: tty})
 	}
 
+	logger := logx.New(sinks...)
 	d, err := daemon.New(p)
 	if err != nil {
+		logger.Errorf("daemon startup: %v", err)
 		return err
 	}
-	d.Log = logx.New(sinks...)
+	if err := core.WriteFileAtomic(p.PID, []byte(strconv.Itoa(os.Getpid())), 0o600); err != nil {
+		return err
+	}
+	defer os.Remove(p.PID)
+	d.Log = logger
 	d.Compat = daemon.LoadCompat(p)
 	d.PublishSnapshot = true
 	if o.Once {

@@ -137,6 +137,20 @@ func BuildSnapshot(
 	compat *Compat,
 	now time.Time,
 ) Snapshot {
+	return buildSnapshot(p, cfg, r, sessions, jobs, instances, compat, now, live.Default())
+}
+
+func buildSnapshot(
+	p core.Paths,
+	cfg core.Config,
+	r *rules.Rules,
+	sessions map[string]*store.Session,
+	jobs map[string]*core.Job,
+	instances map[string]*store.Instance,
+	compat *Compat,
+	now time.Time,
+	finder *live.Finder,
+) Snapshot {
 	if now.IsZero() {
 		now = time.Now()
 	}
@@ -151,21 +165,21 @@ func BuildSnapshot(
 				continue
 			}
 			bin, _ := deliver.Binary(cfg, h)
-			list, _ := live.Default().List(h, live.Query{Bin: bin, Homes: cfg.Homes()})
+			list, _ := finder.List(h, live.Query{Bin: bin, Homes: cfg.Homes()})
 			for _, s := range list {
 				if s.SessionID == "" {
 					continue
 				}
+				open := !s.Dormant(h.LiveSessions.BackgroundKinds)
 				where := s.Kind
 				switch {
-				case s.PID <= 0 && s.Kind == "background":
+				case !open:
 					where += ", not running"
 				case s.WaitingFor != "":
 					where += ", waiting: " + s.WaitingFor
 				case s.Status != "":
 					where += ", " + s.Status
 				}
-				open := s.PID > 0
 				lastSeen := s.StatusSince
 				if open {
 					lastSeen = now
@@ -194,13 +208,45 @@ func BuildSnapshot(
 		}
 	}
 
+	wrappers := deliver.LiveWrappers(p)
+	var procs []proc.Process
+	if len(wrappers) > 0 {
+		procs, _ = finder.Procs()
+	}
+	bindings := ResolveWrapperBindings(r, sessions, instances, wrappers, procs, finder.Cwd)
+	// A hook can record a switch even before the new session is tracked.
+	owners := make(map[string]string, len(wrappers))
+	for key, w := range bindings {
+		owners[w.ID] = key
+	}
+	wrapperPIDs := make(map[string]int, len(wrappers))
+	wrapperHosts := make(map[string]string, len(wrappers))
+	snapWrappers := make([]SnapshotWrapper, 0, len(wrappers))
+	for _, w := range wrappers {
+		host := HostFromEnv(r, proc.Environ(w.PID))
+		wrapperHosts[w.ID] = host
+		wrapperPIDs[w.ID] = w.PID
+		activeID := ""
+		if inst := instances[w.ID]; inst != nil {
+			activeID = inst.ActiveSessionID
+			if activeID != "" || !inst.ActiveSessionAt.IsZero() {
+				owners[w.ID] = store.SessionKey(w.Harness, activeID)
+			}
+		}
+		snapWrappers = append(snapWrappers, SnapshotWrapper{
+			ID: w.ID, Harness: w.Harness, Cwd: w.Cwd, Argv: w.Argv,
+			Started: w.Started, PID: w.PID, Host: host, ActiveSessionID: activeID,
+		})
+	}
+
 	// Fill in what hooks recorded (where it runs, where it started) for the
 	// sessions the agent listed itself.
 	for i := range out {
-		if st := sessions[store.SessionKey(out[i].Harness, out[i].ID)]; st != nil {
+		key := store.SessionKey(out[i].Harness, out[i].ID)
+		if st := sessions[key]; st != nil {
 			out[i].StaleCopy = SnapshotStaleCopy(r, compat, out[i], st)
 			samePID := st.PID <= 0 || out[i].PID <= 0 || st.PID == out[i].PID
-			if out[i].Location == nil && samePID && (st.Location == nil || st.Location.Kind != "wrapper" || deliver.WrapperAlive(p, st.Location.Target)) {
+			if out[i].Location == nil && samePID && (st.Location == nil || st.Location.Kind != "wrapper" || owners[st.Location.Target] == key) {
 				out[i].Location = st.Location
 			}
 			if out[i].Entrypoint == "" {
@@ -210,27 +256,6 @@ func BuildSnapshot(
 				out[i].LastSeen = st.LastSeen
 			}
 		}
-	}
-
-	wrappers := deliver.LiveWrappers(p)
-	var procs []proc.Process
-	if len(wrappers) > 0 {
-		procs, _ = proc.List()
-	}
-	bindings := ResolveWrapperBindings(r, sessions, instances, wrappers, procs, proc.Cwd)
-	wrapperHosts := make(map[string]string, len(wrappers))
-	snapWrappers := make([]SnapshotWrapper, 0, len(wrappers))
-	for _, w := range wrappers {
-		host := HostFromEnv(r, proc.Environ(w.PID))
-		wrapperHosts[w.ID] = host
-		activeID := ""
-		if inst := instances[w.ID]; inst != nil {
-			activeID = inst.ActiveSessionID
-		}
-		snapWrappers = append(snapWrappers, SnapshotWrapper{
-			ID: w.ID, Harness: w.Harness, Cwd: w.Cwd, Argv: w.Argv,
-			Started: w.Started, PID: w.PID, Host: host, ActiveSessionID: activeID,
-		})
 	}
 
 	for _, s := range sessions {
@@ -257,42 +282,42 @@ func BuildSnapshot(
 			out = append(out, ks)
 			continue
 		}
+		if ks.Location != nil && ks.Location.Kind == "wrapper" {
+			ks.Location, ks.PID = nil, 0
+		}
 		if r != nil {
 			if h := r.Harness(s.Harness); h != nil && (pending || now.Sub(s.LastSeen) < 12*time.Hour) && (h.LiveSessions != nil || len(h.DesktopApps) > 0) {
 				checkPID := ks.PID
-				wrapperAlive := false
-				if ks.Location != nil && ks.Location.Kind == "wrapper" {
-					if deliver.WrapperAlive(p, ks.Location.Target) {
-						wrapperAlive = true
-					} else {
-						checkPID = 0
-						ks.PID = 0
-						ks.Location = nil
-					}
-				}
-				if !wrapperAlive && checkPID > 0 {
+				if checkPID > 0 {
 					if _, name, ok := proc.Info(checkPID); !ok || !h.IsHarnessProcess(name) {
 						checkPID = 0
 					}
 				}
 				bin, _ := deliver.Binary(cfg, h)
-				st := live.Default().Lookup(h, live.Query{
+				st := finder.Lookup(h, live.Query{
 					SessionID: s.SessionID, Cwd: s.Cwd, PID: checkPID, Bin: bin,
 					Entrypoint: s.Entrypoint, Homes: cfg.Homes(),
 				})
 				ks.Open, ks.Checked = st.Open, st.Checked
-				if st.Source == "processes" && !st.ProcessMatch {
-					ks.Open = wrapperAlive || (checkPID > 0 && st.Session != nil && st.Session.PID == checkPID)
-					if !ks.Open && st.Open {
-						// An agent process is running in this folder, so we
-						// cannot prove this session is closed — only that no
-						// single PID matched unambiguously.
-						ks.Checked = false
+				switch {
+				case st.OnlyDesktop:
+					ks.Open, ks.Checked = false, false
+				case st.ProcessMatch && st.Session != nil:
+					ks.PID, ks.Location = st.Session.PID, nil
+					// Startup argv can still say "resume OLD" after a session switch.
+					if loc := s.Location; loc != nil && loc.Kind == "wrapper" {
+						if owner := owners[loc.Target]; owner != "" && owner != key {
+							_, underWrapper := proc.Ancestry(ks.PID)[wrapperPIDs[loc.Target]]
+							if ks.PID == s.PID || underWrapper {
+								ks.Open, ks.Checked, ks.PID = false, false, 0
+							}
+						}
 					}
-				}
-				if st.ProcessMatch && st.Session != nil {
-					ks.PID = st.Session.PID
-					ks.Location = nil // use the matched process's current route below
+				case st.Open && !st.Listed:
+					if checkPID == 0 || st.Session == nil || st.Session.PID != checkPID {
+						// A process in the folder alone cannot identify its session.
+						ks.Open, ks.Checked = false, false
+					}
 				}
 			}
 		}
@@ -305,6 +330,12 @@ func BuildSnapshot(
 		}
 		env := proc.Environ(k.PID)
 		if loc := deliver.LocationFromEnv(p, r, env); loc != nil && (loc.Kind == "wrapper" || k.Location == nil) {
+			if owner, known := owners[loc.Target]; loc.Kind == "wrapper" && known && owner != store.SessionKey(k.Harness, k.ID) {
+				if !k.Live && k.Location == nil {
+					k.Open, k.Checked, k.PID = false, false, 0
+				}
+				return
+			}
 			k.Location = loc
 		}
 		if host := HostFromEnv(r, env); host != "" {

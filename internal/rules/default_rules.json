@@ -142,6 +142,7 @@
         {"kind": "usage_limit", "regex": "(?i)you[’']?ve\\s+hit\\s+your\\s+usage\\s+limit"},
         {"kind": "usage_limit", "regex": "(?i)usage_limit_(?:exceeded|reached)"},
         {"kind": "usage_limit", "regex": "(?i)usage\\s+limit\\s+reached"},
+        {"kind": "transient", "regex": "(?i)^\\s*(?:■\\s*)?rate\\s+limit\\s+exceeded\\s*(?::|[.!]?\\s*$)"},
         {"kind": "transient", "regex": "(?i)stream\\s+disconnected\\s+before\\s+completion"},
         {"kind": "transient", "regex": "(?i)exceeded\\s+retry\\s+limit"},
         {"kind": "transient", "regex": "(?i)\\b(?:500|502|503|529)\\s+(?:Internal Server Error|Bad Gateway|Service Unavailable)"}
@@ -278,7 +279,7 @@
       "ui_markers": ["(?i)muse\\s+code", "(?i)voice\\s+input\\s+\\(", "(?i)ctrl\\+o\\s+to\\s+expand", "(?i)esc\\s+to\\s+(?:interrupt|cancel)", "❯"],
       "wrap": {"passthrough_flags": ["-V", "-h", "--help", "--version"], "passthrough_subcommands": ["exec", "config", "export", "trace", "model-profile", "skills", "voice", "plugins", "sandbox", "schema", "serve", "mxp", "acp", "session-message", "sessions", "mcp", "auth", "login", "logout", "usage", "init", "help"]},
       "_live_sessions": "`muse sessions --json` lists the sessions running on this machine ({\"sessions\": [{sessionId, name, openedBy, ...}]}). The `muse` launcher checks for an update (a large download) at most hourly when it runs: Continuum's checks ask it not to.",
-      "live_sessions": {"command": ["env", "MUSE_NO_AUTO_UPDATE=1", "{bin}", "sessions", "--json"]},
+      "live_sessions": {"command": ["env", "MUSE_NO_AUTO_UPDATE=1", "{bin}", "sessions", "--json"], "requires_help": ["sessions"]},
       "native_commands": []
     },
 

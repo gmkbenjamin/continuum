@@ -230,7 +230,7 @@ restores the default, which keeps closed sessions queued.`,
 	{
 		Name: "agent-guide", Group: "For agents",
 		Summary: "Print a short guide for agents on controlling Continuum",
-		Detail:  "The same guide install gives Claude Code, Codex and Antigravity as a skill. Tell\nany other agent to run it.",
+		Detail:  "The guide available as a skill with install --with-skill. Tell\nany other agent to run it.",
 	},
 	{
 		Name: "scope", Group: "All or chosen sessions", Args: "[all|chosen]",

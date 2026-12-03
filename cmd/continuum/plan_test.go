@@ -114,7 +114,7 @@ func TestInstallPlanListsEverything(t *testing.T) {
 	}
 	var out bytes.Buffer
 	printPlan(&out, "Continuum will make these changes:", items, installFooter)
-	if !strings.Contains(out.String(), "login item") || !strings.Contains(out.String(), "sends nothing anywhere") {
+	if !strings.Contains(out.String(), "login item") || !strings.Contains(out.String(), "monitors sessions locally") {
 		t.Errorf("printed plan:\n%s", out.String())
 	}
 	_ = home

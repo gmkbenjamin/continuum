@@ -189,6 +189,9 @@ func (s codexQuotaSnapshot) matchBlocked(j *core.Job, accountHash string) *core.
 // can query the signed-in account without a shared socket or a model request.
 func readCodexQuota(bin, home string) (codexQuotaSnapshot, error) {
 	var snapshot codexQuotaSnapshot
+	if !proc.HelpLists(proc.CurrentHelp(bin), "app-server") {
+		return snapshot, errors.New("Codex does not list the app-server command")
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	cmd, err := proc.CommandContext(ctx, bin, "app-server", "--listen", "stdio://")
@@ -220,6 +223,11 @@ func readCodexQuota(bin, home string) (codexQuotaSnapshot, error) {
 		_ = cmd.Wait()
 		stopClosing()
 	}()
+	return queryCodexQuota(stdin, stdout)
+}
+
+func queryCodexQuota(stdin io.Writer, stdout io.Reader) (codexQuotaSnapshot, error) {
+	var snapshot codexQuotaSnapshot
 	writer := json.NewEncoder(stdin)
 	reader := bufio.NewScanner(stdout)
 	reader.Buffer(make([]byte, 4096), 2<<20)
@@ -238,7 +246,7 @@ func readCodexQuota(bin, home string) (codexQuotaSnapshot, error) {
 	if err := writer.Encode(map[string]any{"id": 2, "method": "account/rateLimits/read"}); err != nil {
 		return snapshot, err
 	}
-	err = readCodexQuotaReply(reader, 2, &snapshot)
+	err := readCodexQuotaReply(reader, 2, &snapshot)
 	return snapshot, err
 }
 

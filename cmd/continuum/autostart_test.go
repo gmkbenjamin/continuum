@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -31,7 +32,7 @@ func stubService(t *testing.T) *fakeService {
 	}
 	serviceUninstall = func(p core.Paths) error { f.loginItem = 0; return nil }
 	serviceInstalled = func(p core.Paths) bool { return f.loginItem == 1 }
-	startDaemon = func() error { f.started++; return nil }
+	startDaemon = func(string) error { f.started++; return nil }
 	stopRunning = func(p core.Paths) { f.stopped++ }
 	return f
 }
@@ -247,5 +248,73 @@ func TestUpdateKeepsAStoppedDaemonStopped(t *testing.T) {
 	capture(t, func() { doInstall(o) })
 	if f.started != 1 {
 		t.Fatalf("update didn't start the daemon (started %d)", f.started)
+	}
+}
+
+func TestUpdateReportsDaemonStartFailureAndUsesInstalledCopy(t *testing.T) {
+	sandboxHome(t)
+	stubService(t)
+	p := writeInstall(t, daemon.Install{Version: "earlier", Copy: true, NoSkill: true})
+	want := installBinPath(installOptions{Copy: true}, p)
+	startErr := errors.New("daemon launch failed")
+	startDaemon = func(bin string) error {
+		if bin != want {
+			t.Fatalf("started %s, want installed binary %s", bin, want)
+		}
+		return startErr
+	}
+	if err := cmdUpdate([]string{"--yes"}); !errors.Is(err, startErr) {
+		t.Fatalf("update returned %v", err)
+	}
+}
+
+func TestServiceUpdateRequiresRunningDaemon(t *testing.T) {
+	sandboxHome(t)
+	stubService(t) // registration succeeds without starting a process
+	p := writeInstall(t, daemon.Install{Version: "earlier", Service: true, NoSkill: true})
+	if err := cmdUpdate([]string{"--yes"}); err == nil || !strings.Contains(err.Error(), p.Log) {
+		t.Fatalf("update without a running daemon: %v", err)
+	}
+	if err := os.WriteFile(stoppedPath(p), []byte("stopped"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmdUpdate([]string{"--yes"}); err != nil {
+		t.Fatalf("update of a deliberately stopped service: %v", err)
+	}
+}
+
+func TestUpdateChecksSettingsBeforeChangingInstall(t *testing.T) {
+	sandboxHome(t)
+	p := writeInstall(t, daemon.Install{Version: "earlier", Copy: true})
+	for _, broken := range []string{"{", "null"} {
+		if err := os.WriteFile(p.Config, []byte(broken), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := cmdUpdate([]string{"--yes"}); err == nil || !strings.Contains(err.Error(), p.Config) {
+			t.Fatalf("invalid config: %v", err)
+		}
+	}
+	if _, err := os.Stat(installBinPath(installOptions{Copy: true}, p)); !os.IsNotExist(err) {
+		t.Fatalf("unexpected install destination: %v", err)
+	}
+	if rec, ok := daemon.LoadInstall(p); !ok || rec.Version != "earlier" {
+		t.Fatalf("install record changed: %+v", rec)
+	}
+}
+
+func TestUpdateReportsDaemonStillStopping(t *testing.T) {
+	sandboxHome(t)
+	f := stubService(t)
+	p := writeInstall(t, daemon.Install{Version: "earlier", NoSkill: true})
+	lock, err := store.Lock(p.Lock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if err := cmdUpdate([]string{"--yes"}); err == nil || !strings.Contains(err.Error(), "still running") {
+		t.Fatalf("update returned %v", err)
+	}
+	if f.stopped != 1 || f.started != 0 {
+		t.Fatalf("stopped %d, started %d", f.stopped, f.started)
 	}
 }
