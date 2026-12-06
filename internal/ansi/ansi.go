@@ -111,15 +111,39 @@ type Ring struct {
 
 func NewRing(max int) *Ring { return &Ring{max: max} }
 
+func (r *Ring) Reset() { r.buf = r.buf[:0] }
+
 func (r *Ring) Write(p []byte) {
-	r.buf = append(r.buf, p...)
-	if len(r.buf) > r.max {
-		cut := len(r.buf) - r.max
+	if r.max <= 0 {
+		r.buf = r.buf[:0]
+		return
+	}
+	if len(p) >= r.max {
+		cut := len(p) - r.max
 		// Do not split a UTF-8 sequence.
+		for cut < len(p) && !utf8.RuneStart(p[cut]) {
+			cut++
+		}
+		r.buf = append(r.buf[:0], p[cut:]...)
+		return
+	}
+	if len(r.buf)+len(p) <= r.max {
+		r.buf = append(r.buf, p...)
+		return
+	}
+	cut := len(r.buf) + len(p) - r.max
+	if cut < len(r.buf) {
 		for cut < len(r.buf) && !utf8.RuneStart(r.buf[cut]) {
 			cut++
 		}
-		r.buf = append([]byte(nil), r.buf[cut:]...)
+		n := copy(r.buf, r.buf[cut:])
+		r.buf = append(r.buf[:n], p...)
+	} else {
+		pcut := cut - len(r.buf)
+		for pcut < len(p) && !utf8.RuneStart(p[pcut]) {
+			pcut++
+		}
+		r.buf = append(r.buf[:0], p[pcut:]...)
 	}
 }
 

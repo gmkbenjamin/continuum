@@ -82,6 +82,7 @@ func (d *Daemon) scanSources() {
 	since := now.Add(-d.Config.CatchUp())
 	baseline := d.baseline
 	d.baseline = false
+	offsetsChanged := baseline
 	// On the very first scan history is not acted on, with one exception:
 	// a session that is open right now and sitting on a limit is adopted,
 	// so every open session is covered from the moment Continuum starts.
@@ -89,7 +90,11 @@ func (d *Daemon) scanSources() {
 
 	if d.Config.HarnessEnabled("claude") {
 		root := filepath.Join(d.Config.ClaudeDir(), "projects")
-		for path, lines := range d.Offsets.Claude.Scan(root, since, 3) {
+		scanned, ch := d.Offsets.Claude.ScanWindow(root, since, time.Time{}, 3)
+		if ch {
+			offsetsChanged = true
+		}
+		for path, lines := range scanned {
 			st := d.Offsets.ClaudeState[path]
 			if st == nil {
 				st = &sources.ClaudeState{}
@@ -114,12 +119,17 @@ func (d *Daemon) scanSources() {
 		for p := range d.Offsets.ClaudeState {
 			if _, ok := d.Offsets.Claude.Offsets[p]; !ok {
 				delete(d.Offsets.ClaudeState, p)
+				offsetsChanged = true
 			}
 		}
 	}
 	if d.Config.HarnessEnabled("codex") {
 		root := filepath.Join(d.Config.CodexDir(), "sessions")
-		for path, lines := range d.Offsets.Codex.Scan(root, since, 5) {
+		scanned, ch := d.Offsets.Codex.ScanWindow(root, since, time.Time{}, 5)
+		if ch {
+			offsetsChanged = true
+		}
+		for path, lines := range scanned {
 			st := d.Offsets.State[path]
 			if st == nil {
 				st = &sources.CodexState{}
@@ -140,15 +150,17 @@ func (d *Daemon) scanSources() {
 		for p := range d.Offsets.State {
 			if _, ok := d.Offsets.Codex.Offsets[p]; !ok {
 				delete(d.Offsets.State, p)
+				offsetsChanged = true
 			}
 		}
 	}
 	if d.Config.HarnessEnabled("antigravity") {
 		root := filepath.Join(d.Config.AntigravityDataDir(), "brain")
-		for path, lines := range d.Offsets.Antigravity.Scan(root, since, 4) {
-			if filepath.Base(path) != "transcript.jsonl" {
-				continue
-			}
+		scanned, ch := d.Offsets.Antigravity.ScanAntigravity(root, since, time.Time{})
+		if ch {
+			offsetsChanged = true
+		}
+		for path, lines := range scanned {
 			st := d.Offsets.AntigravityState[path]
 			if st == nil {
 				st = &sources.AntigravityState{}
@@ -173,17 +185,24 @@ func (d *Daemon) scanSources() {
 		for p := range d.Offsets.AntigravityState {
 			if _, ok := d.Offsets.Antigravity.Offsets[p]; !ok {
 				delete(d.Offsets.AntigravityState, p)
+				offsetsChanged = true
 			}
 		}
 	}
-	for _, ev := range stalled {
-		d.adoptIfOpen(ev)
+	if len(stalled) > 0 || !d.lookedBack {
+		d.withCachedLive(func() {
+			for _, ev := range stalled {
+				d.adoptIfOpen(ev)
+			}
+			if !d.lookedBack {
+				d.lookedBack = true
+				d.adoptOlderStalls(since)
+			}
+		})
 	}
-	if !d.lookedBack {
-		d.lookedBack = true
-		d.adoptOlderStalls(since)
+	if offsetsChanged {
+		d.offsetsDirty = true
 	}
-	d.dirty = true
 }
 
 // lastStall returns the transcript's final event if it is a stall (nothing
@@ -212,16 +231,10 @@ const lookBack = 8 * 24 * time.Hour
 // such transcript that ends on a stall is adopted if its session is open.
 func (d *Daemon) adoptOlderStalls(since time.Time) {
 	from := d.Now().Add(-lookBack)
-	older := func(path string) bool {
-		info, err := os.Stat(path)
-		return err == nil && info.ModTime().Before(since)
-	}
 	if d.Config.HarnessEnabled("claude") {
 		root := filepath.Join(d.Config.ClaudeDir(), "projects")
-		for path, lines := range sources.NewTailer().Scan(root, from, 3) {
-			if !older(path) {
-				continue
-			}
+		scanned, _ := sources.NewTailer().ScanWindow(root, from, since, 3)
+		for path, lines := range scanned {
 			if ev := lastStall(sources.ParseClaude(d.Rules, path, lines, d.Local), from); ev != nil {
 				d.adoptIfOpen(*ev)
 			}
@@ -229,10 +242,8 @@ func (d *Daemon) adoptOlderStalls(since time.Time) {
 	}
 	if d.Config.HarnessEnabled("codex") {
 		root := filepath.Join(d.Config.CodexDir(), "sessions")
-		for path, lines := range sources.NewTailer().Scan(root, from, 5) {
-			if !older(path) {
-				continue
-			}
+		scanned, _ := sources.NewTailer().ScanWindow(root, from, since, 5)
+		for path, lines := range scanned {
 			if ev := lastStall(sources.ParseCodex(d.Rules, path, lines, &sources.CodexState{}, d.Local), from); ev != nil {
 				d.adoptIfOpen(*ev)
 			}
@@ -240,10 +251,8 @@ func (d *Daemon) adoptOlderStalls(since time.Time) {
 	}
 	if d.Config.HarnessEnabled("antigravity") {
 		root := filepath.Join(d.Config.AntigravityDataDir(), "brain")
-		for path, lines := range sources.NewTailer().Scan(root, from, 4) {
-			if filepath.Base(path) != "transcript.jsonl" || !older(path) {
-				continue
-			}
+		scanned, _ := sources.NewTailer().ScanAntigravity(root, from, since)
+		for path, lines := range scanned {
 			if ev := lastStall(sources.ParseAntigravity(d.Rules, path, lines, d.Local), from); ev != nil {
 				d.adoptIfOpen(*ev)
 			}

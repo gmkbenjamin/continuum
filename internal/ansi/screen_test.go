@@ -149,3 +149,32 @@ func TestScreenNeverPanics(t *testing.T) {
 		_ = s.String()
 	}
 }
+
+func BenchmarkScreenWriteSGR(b *testing.B) {
+	s := NewScreen(120, 40)
+	frame := []byte("\x1b[2J\x1b[H\x1b[38;2;128;128;128m> placeholder\x1b[0m\r\n" +
+		"\x1b[1;32mWorking\x1b[0m \x1b[38:5:244mcompiling package...\x1b[0m\r\n" +
+		"line 3 with plain ASCII text output from an AI coding agent\r\n")
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		s.Write(frame)
+	}
+}
+
+func BenchmarkRingWrite(b *testing.B) {
+	r := NewRing(16 * 1024)
+	chunk := make([]byte, 256)
+	for i := range chunk {
+		chunk[i] = 'a'
+	}
+	// Warm up to full capacity.
+	for i := 0; i < 100; i++ {
+		r.Write(chunk)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		r.Write(chunk)
+	}
+}

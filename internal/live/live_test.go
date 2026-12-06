@@ -331,3 +331,77 @@ func TestUnlistedSessionCommandsNeverRun(t *testing.T) {
 		f.Lookup(h, q)
 	}
 }
+
+func TestFinderCachedDeduplicatesExpensiveCalls(t *testing.T) {
+	r, err := rules.Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	claude := r.Harness("claude")
+	codex := r.Harness("codex")
+	home := t.TempDir()
+
+	var runCalls, helpCalls, procCalls, cwdCalls, argsCalls int
+	base := &Finder{
+		Run: func(time.Duration, ...string) (string, error) {
+			runCalls++
+			return agentsJSON, nil
+		},
+		HelpOK: func(string, []string) bool {
+			helpCalls++
+			return true
+		},
+		Procs: func() ([]proc.Process, error) {
+			procCalls++
+			return []proc.Process{
+				{PID: 401, Args: []string{"/x/codex"}, Line: "/x/codex"},
+				{PID: 402, Args: []string{"/x/codex", "resume", "t-2"}, Line: "/x/codex resume t-2"},
+			}, nil
+		},
+		Cwd: func(pid int) string {
+			cwdCalls++
+			return map[int]string{401: "/w/one", 402: "/w/two"}[pid]
+		},
+		Args: func(pid int) []string {
+			argsCalls++
+			if pid == 402 {
+				return []string{"/x/codex", "resume", "t-2"}
+			}
+			return []string{"/x/codex"}
+		},
+		Alive: func(int) bool { return true },
+	}
+
+	cached := base.Cached()
+	qClaude := Query{Bin: "claude", Homes: map[string]string{"claude_home": home}}
+	if list, ok := cached.List(claude, qClaude); !ok || len(list) != 4 {
+		t.Fatalf("List: ok=%v len=%d", ok, len(list))
+	}
+	for _, id := range []string{"3c8d2e71", "gone-1", "gone-2", "gone-3"} {
+		q := qClaude
+		q.SessionID = id
+		st := cached.Lookup(claude, q)
+		if !st.Checked || st.Open != (id == "3c8d2e71") {
+			t.Fatalf("claude Lookup(%s): %+v", id, st)
+		}
+	}
+	if runCalls != 1 || helpCalls != 1 {
+		t.Fatalf("expected 1 Run and 1 HelpOK call across 5 Claude lookups, got run=%d help=%d", runCalls, helpCalls)
+	}
+
+	for _, id := range []string{"t-a", "t-b", "t-c", "t-2"} {
+		st := cached.Lookup(codex, Query{SessionID: id, Cwd: "/w/other"})
+		if !st.Checked || st.Open != (id == "t-2") {
+			t.Fatalf("codex Lookup(%s): %+v", id, st)
+		}
+	}
+	if procCalls != 1 {
+		t.Fatalf("expected 1 Procs call across 4 Codex lookups, got %d", procCalls)
+	}
+	if cwdCalls > 2 {
+		t.Fatalf("expected Cwd called at most once per unique PID (<=2), got %d", cwdCalls)
+	}
+	if argsCalls != 1 {
+		t.Fatalf("expected 1 Args call, got %d", argsCalls)
+	}
+}

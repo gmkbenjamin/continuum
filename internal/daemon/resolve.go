@@ -76,6 +76,21 @@ func ResolveWrapperBindings(
 	procs []proc.Process,
 	cwdFn func(int) string,
 ) map[string]deliver.WrapperInfo {
+	var procsFn func() ([]proc.Process, error)
+	if len(procs) > 0 {
+		procsFn = func() ([]proc.Process, error) { return procs, nil }
+	}
+	return resolveWrapperBindings(r, sessions, instances, wrappers, procsFn, cwdFn)
+}
+
+func resolveWrapperBindings(
+	r *rules.Rules,
+	sessions map[string]*store.Session,
+	instances map[string]*store.Instance,
+	wrappers []deliver.WrapperInfo,
+	procsFn func() ([]proc.Process, error),
+	cwdFn func(int) string,
+) map[string]deliver.WrapperInfo {
 	if len(wrappers) == 0 || len(sessions) == 0 {
 		return nil
 	}
@@ -150,6 +165,8 @@ func ResolveWrapperBindings(
 	}
 
 	// 4. Unique directory binding for unclaimed wrappers.
+	var procs []proc.Process
+	procsLoaded := false
 	for _, w := range wrappers {
 		if claimed[w.ID] || w.Cwd == "" {
 			continue
@@ -173,8 +190,14 @@ func ResolveWrapperBindings(
 		}
 		// If we can inspect the process table, verify there isn't a second
 		// unwrapped agent process running in the same folder.
-		if h != nil && len(procs) > 0 && cwdFn != nil && countHarnessProcsInDir(h, cleanDir, procs, cwdFn) > 1 {
-			continue
+		if h != nil && procsFn != nil && cwdFn != nil {
+			if !procsLoaded {
+				procs, _ = procsFn()
+				procsLoaded = true
+			}
+			if len(procs) > 0 && countHarnessProcsInDir(h, cleanDir, procs, cwdFn) > 1 {
+				continue
+			}
 		}
 		var best *store.Session
 		cutoff := w.Started.Add(-5 * time.Second)

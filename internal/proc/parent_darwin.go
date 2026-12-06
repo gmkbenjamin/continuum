@@ -2,7 +2,11 @@
 
 package proc
 
-import "golang.org/x/sys/unix"
+import (
+	"time"
+
+	"golang.org/x/sys/unix"
+)
 
 // Parent returns pid's parent from the kernel, without starting a program
 // (ps can take seconds on a busy computer). 0 if unknown.
@@ -30,4 +34,42 @@ func Name(pid int) string {
 		return string(b)
 	}
 	return ""
+}
+
+// infoUnix returns pid's parent pid and command name directly from the kernel
+// without spawning ps.
+func infoUnix(pid int) (ppid int, name string, ok bool) {
+	if pid <= 0 {
+		return 0, "", false
+	}
+	kp, err := unix.SysctlKinfoProc("kern.proc.pid", pid)
+	if err != nil || kp == nil || kp.Proc.P_pid != int32(pid) {
+		return 0, "", false
+	}
+	ppid = int(kp.Eproc.Ppid)
+	if args := Args(pid); len(args) > 0 && args[0] != "" {
+		return ppid, baseName(args[0]), true
+	}
+	b := kp.Proc.P_comm[:]
+	if i := indexNUL(b); i >= 0 {
+		b = b[:i]
+	}
+	return ppid, string(b), true
+}
+
+func listUnix() ([]Process, bool) { return nil, false }
+
+func startTimeUnix(pid int) (time.Time, bool) {
+	if pid <= 0 {
+		return time.Time{}, false
+	}
+	kp, err := unix.SysctlKinfoProc("kern.proc.pid", pid)
+	if err != nil || kp == nil || kp.Proc.P_pid != int32(pid) {
+		return time.Time{}, false
+	}
+	tv := kp.Proc.P_starttime
+	if tv.Sec <= 0 {
+		return time.Time{}, false
+	}
+	return time.Unix(tv.Sec, int64(tv.Usec)*1000), true
 }

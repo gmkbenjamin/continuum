@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/continuum-dev/continuum/internal/core"
@@ -63,27 +64,56 @@ func isAntigravitySubagentStep(al antigravityLine, content string) bool {
 	return strings.Contains(content, "[Message]") && strings.Contains(content, "sender=")
 }
 
+type subagentCacheEntry struct {
+	size     int64
+	modNano  int64
+	subagent bool
+}
+
+var (
+	subagentCacheMu sync.Mutex
+	subagentCache   = map[string]subagentCacheEntry{}
+)
+
 // IsAntigravitySubagent inspects the first line of an Antigravity CLI
 // transcript file and reports whether it is a subagent conversation.
 func IsAntigravitySubagent(path string) bool {
 	if path == "" {
 		return false
 	}
+	st, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	size, modNano := st.Size(), st.ModTime().UnixNano()
+	subagentCacheMu.Lock()
+	if ent, ok := subagentCache[path]; ok && ent.size == size && ent.modNano == modNano {
+		subagentCacheMu.Unlock()
+		return ent.subagent
+	}
+	subagentCacheMu.Unlock()
+
 	f, err := os.Open(path)
 	if err != nil {
 		return false
 	}
 	defer f.Close()
 	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-	if !sc.Scan() {
-		return false
+	sc.Buffer(make([]byte, 0, 4*1024), 4*1024*1024)
+	sub := false
+	if sc.Scan() {
+		var al antigravityLine
+		if json.Unmarshal(sc.Bytes(), &al) == nil {
+			sub = isAntigravitySubagentStep(al, ContentText(al.Content))
+		}
 	}
-	var al antigravityLine
-	if json.Unmarshal(sc.Bytes(), &al) != nil {
-		return false
+	subagentCacheMu.Lock()
+	if len(subagentCache) >= 4096 {
+		clear(subagentCache)
 	}
-	return isAntigravitySubagentStep(al, ContentText(al.Content))
+	subagentCache[path] = subagentCacheEntry{size: size, modNano: modNano, subagent: sub}
+	subagentCacheMu.Unlock()
+	return sub
 }
 
 // antigravitySessionID extracts the conversation id from

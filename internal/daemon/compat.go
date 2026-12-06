@@ -293,9 +293,12 @@ func (d *Daemon) observeDesktop() {
 			}
 			if dc.CoveredVersion != ver {
 				d.logf("%s %s: its sessions appear in %s's own session list; trusting that list for it", a.Name, ver, h.DisplayName)
+				dc.CoveredVersion, dc.SeenAt = ver, d.Now()
+				d.compatDirty = true
+			} else if d.Now().Sub(dc.SeenAt) >= time.Hour {
+				dc.SeenAt = d.Now()
+				d.compatDirty = true
 			}
-			dc.CoveredVersion, dc.SeenAt = ver, d.Now()
-			d.compatDirty = true
 		}
 	}
 }

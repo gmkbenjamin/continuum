@@ -676,7 +676,11 @@ func (d *Daemon) liveState(j *core.Job) *live.State {
 		return nil
 	}
 	bin, _ := deliver.Binary(d.Config, h)
-	st := live.Default().Lookup(h, live.Query{
+	f := d.liveFinder
+	if f == nil {
+		f = live.Default()
+	}
+	st := f.Lookup(h, live.Query{
 		SessionID: j.SessionID, Cwd: j.Cwd, PID: j.PID, Bin: bin, Homes: d.homes(),
 		Entrypoint: j.Entrypoint, TrustRegistry: d.trustRegistry(h),
 	})

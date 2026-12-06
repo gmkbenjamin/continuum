@@ -35,7 +35,16 @@ type Line struct {
 // Scan walks root for *.jsonl files modified after since and returns the new
 // complete lines in each, grouped by file.
 func (t *Tailer) Scan(root string, since time.Time, maxDepth int) map[string][]Line {
+	out, _ := t.ScanWindow(root, since, time.Time{}, maxDepth)
+	return out
+}
+
+// ScanWindow walks root for *.jsonl files modified in [since, before) (when
+// before is non-zero) and returns new complete lines grouped by file, plus
+// whether the tailer's recorded offsets changed.
+func (t *Tailer) ScanWindow(root string, since, before time.Time, maxDepth int) (map[string][]Line, bool) {
 	out := map[string][]Line{}
+	changed := false
 	rootDepth := strings.Count(filepath.Clean(root), string(os.PathSeparator))
 	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -54,20 +63,56 @@ func (t *Tailer) Scan(root string, since time.Time, maxDepth int) map[string][]L
 			return nil
 		}
 		info, err := d.Info()
-		if err != nil || info.ModTime().Before(since) {
+		if err != nil || info.ModTime().Before(since) || (!before.IsZero() && !info.ModTime().Before(before)) {
 			return nil
 		}
-		lines := t.readNew(path, info.Size())
+		lines, fileChanged := t.readNew(path, info.Size())
+		if fileChanged {
+			changed = true
+		}
 		if len(lines) > 0 {
 			out[path] = lines
 		}
 		return nil
 	})
-	t.prune(since)
-	return out
+	if t.prune(since) {
+		changed = true
+	}
+	return out, changed
 }
 
-func (t *Tailer) readNew(path string, size int64) []Line {
+// ScanAntigravity checks <root>/<conversation-id>/.system_generated/logs/transcript.jsonl
+// directly without walking steps, scratch, artifacts, or reading transcript_full.jsonl.
+func (t *Tailer) ScanAntigravity(root string, since, before time.Time) (map[string][]Line, bool) {
+	out := map[string][]Line{}
+	changed := false
+	entries, err := os.ReadDir(root)
+	if err == nil {
+		for _, e := range entries {
+			if !e.IsDir() {
+				continue
+			}
+			path := filepath.Join(root, e.Name(), ".system_generated", "logs", "transcript.jsonl")
+			info, err := os.Stat(path)
+			if err != nil || info.IsDir() || info.ModTime().Before(since) || (!before.IsZero() && !info.ModTime().Before(before)) {
+				continue
+			}
+			lines, fileChanged := t.readNew(path, info.Size())
+			if fileChanged {
+				changed = true
+			}
+			if len(lines) > 0 {
+				out[path] = lines
+			}
+		}
+	}
+	if t.prune(since) {
+		changed = true
+	}
+	return out, changed
+}
+
+func (t *Tailer) readNew(path string, size int64) ([]Line, bool) {
 	off, seen := t.Offsets[path]
 	if !seen {
 		off = size - t.InitialBytes
@@ -79,18 +124,23 @@ func (t *Tailer) readNew(path string, size int64) []Line {
 		off = 0 // truncated or replaced
 	}
 	if size == off {
-		t.Offsets[path] = off
-		return nil
+		if !seen {
+			t.Offsets[path] = off
+			return nil, true
+		}
+		return nil, false
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	defer f.Close()
 	if _, err := f.Seek(off, io.SeekStart); err != nil {
-		return nil
+		return nil, false
 	}
-	r := bufio.NewReaderSize(io.LimitReader(f, size-off), 256*1024)
+	delta := size - off
+	bufSize := int(min(max(delta, 4096), 256*1024))
+	r := bufio.NewReaderSize(io.LimitReader(f, delta), bufSize)
 	pos := off
 	var lines []Line
 	first := !seen && off > 0
@@ -112,20 +162,24 @@ func (t *Tailer) readNew(path string, size int64) []Line {
 		}
 		lines = append(lines, Line{Path: path, Data: data, EndPos: pos})
 	}
+	changed := !seen || pos != off
 	t.Offsets[path] = pos
-	return lines
+	return lines, changed
 }
 
 // prune forgets files that have not changed for a long time.
-func (t *Tailer) prune(since time.Time) {
+func (t *Tailer) prune(since time.Time) bool {
 	if len(t.Offsets) < 2000 {
-		return
+		return false
 	}
+	changed := false
 	for p := range t.Offsets {
 		if st, err := os.Stat(p); err != nil || st.ModTime().Before(since) {
 			delete(t.Offsets, p)
+			changed = true
 		}
 	}
+	return changed
 }
 
 // ReadFrom returns complete lines of path after offset (used to check a
@@ -136,7 +190,8 @@ func ReadFrom(path string, offset int64) []Line {
 		return nil
 	}
 	t := &Tailer{Offsets: map[string]int64{path: offset}}
-	return t.readNew(path, st.Size())
+	lines, _ := t.readNew(path, st.Size())
+	return lines
 }
 
 func parseTime(s string) time.Time {

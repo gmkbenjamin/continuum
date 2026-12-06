@@ -235,8 +235,16 @@ func (d *Daemon) boundWrapper(harness, sessionID string) (deliver.WrapperInfo, b
 	if len(wrappers) == 0 {
 		return deliver.WrapperInfo{}, false
 	}
-	procs, _ := proc.List()
-	bindings := ResolveWrapperBindings(d.Rules, d.Sessions, d.Instances, wrappers, procs, proc.Cwd)
+	cwds := map[int]string{}
+	cwdFn := func(pid int) string {
+		if c, ok := cwds[pid]; ok {
+			return c
+		}
+		c := proc.Cwd(pid)
+		cwds[pid] = c
+		return c
+	}
+	bindings := resolveWrapperBindings(d.Rules, d.Sessions, d.Instances, wrappers, proc.List, cwdFn)
 	w, ok := bindings[store.SessionKey(harness, sessionID)]
 	return w, ok
 }
@@ -359,23 +367,25 @@ func (d *Daemon) shownOpen(j *core.Job, st *live.State) bool {
 // releaseStaleOpenClaims drops "needs you" rows whose "still open" reason is
 // no longer true.
 func (d *Daemon) releaseStaleOpenClaims() {
-	for _, j := range store.SortedJobs(d.Jobs) {
-		if j.State != core.StateNeedsUser {
-			continue
+	d.withCachedLive(func() {
+		for _, j := range store.SortedJobs(d.Jobs) {
+			if j.State != core.StateNeedsUser {
+				continue
+			}
+			if !strings.HasPrefix(j.Result, "still open somewhere Continuum can't type after 24 hours") &&
+				!strings.HasPrefix(j.Result, "still only an out-of-date copy open after 24 hours") {
+				continue
+			}
+			var st *live.State
+			if d.LiveFn != nil {
+				st = d.LiveFn(j)
+			}
+			if d.shownOpen(j, st) {
+				continue
+			}
+			d.skip(j, "the session is closed")
 		}
-		if !strings.HasPrefix(j.Result, "still open somewhere Continuum can't type after 24 hours") &&
-			!strings.HasPrefix(j.Result, "still only an out-of-date copy open after 24 hours") {
-			continue
-		}
-		var st *live.State
-		if d.LiveFn != nil {
-			st = d.LiveFn(j)
-		}
-		if d.shownOpen(j, st) {
-			continue
-		}
-		d.skip(j, "the session is closed")
-	}
+	})
 }
 
 // Dismiss removes closed sessions from the status list by dropping their
@@ -383,26 +393,28 @@ func (d *Daemon) releaseStaleOpenClaims() {
 // session selector, or "closed" for every closed one.
 func (d *Daemon) Dismiss(sel string) int {
 	n := 0
-	for _, j := range store.SortedJobs(d.Jobs) {
-		if j.State != core.StatePending && j.State != core.StateNeedsUser {
-			continue
-		}
-		if sel != "closed" && !SelectorMatches(j, sel) {
-			continue
-		}
-		var st *live.State
-		if d.LiveFn != nil {
-			st = d.LiveFn(j)
-		}
-		if d.shownOpen(j, st) {
-			if sel != "closed" {
-				d.logf("%s: still open; not removing it from status", j.Key)
+	d.withCachedLive(func() {
+		for _, j := range store.SortedJobs(d.Jobs) {
+			if j.State != core.StatePending && j.State != core.StateNeedsUser {
+				continue
 			}
-			continue
+			if sel != "closed" && !SelectorMatches(j, sel) {
+				continue
+			}
+			var st *live.State
+			if d.LiveFn != nil {
+				st = d.LiveFn(j)
+			}
+			if d.shownOpen(j, st) {
+				if sel != "closed" {
+					d.logf("%s: still open; not removing it from status", j.Key)
+				}
+				continue
+			}
+			d.skip(j, "removed from status (the session is closed)")
+			n++
 		}
-		d.skip(j, "removed from status (the session is closed)")
-		n++
-	}
+	})
 	if n > 0 {
 		d.logf("removed %d closed session(s) from status", n)
 	}
@@ -448,6 +460,11 @@ func (d *Daemon) prune() {
 			d.dirty = true
 		}
 	}
+	now := d.Now()
+	if !d.lastHousekeep.IsZero() && now.Sub(d.lastHousekeep) < time.Minute {
+		return
+	}
+	d.lastHousekeep = now
 	// The resume history: keep the current file and one older one.
 	if st, err := os.Stat(d.Paths.History); err == nil && st.Size() > 5<<20 {
 		_ = os.Rename(d.Paths.History, d.Paths.History+".1")
@@ -483,32 +500,34 @@ func (d *Daemon) pruneClosed() {
 	now := d.Now()
 	full := d.lastClosedCheck.IsZero() || now.Sub(d.lastClosedCheck) >= 15*time.Second
 	checkedAny := false
-	for _, j := range store.SortedJobs(d.Jobs) {
-		if j.State != core.StatePending && j.State != core.StateNeedsUser {
-			continue
+	d.withCachedLive(func() {
+		for _, j := range store.SortedJobs(d.Jobs) {
+			if j.State != core.StatePending && j.State != core.StateNeedsUser {
+				continue
+			}
+			if DriverFor(j.Harness).ManagesOwnLifecycle(j) {
+				continue
+			}
+			if j.Location != nil && j.Location.Kind == "wrapper" && deliver.WrapperAlive(d.Paths, j.Location.Target) {
+				continue
+			}
+			sess := d.Sessions[store.SessionKey(j.Harness, j.SessionID)]
+			suspect := (sess != nil && sess.Ended) ||
+				(j.Location != nil && j.Location.Kind == "wrapper") ||
+				(j.PID > 0 && !proc.Alive(j.PID))
+			if !suspect && !full {
+				continue
+			}
+			var st *live.State
+			if j.SessionID != "" && d.LiveFn != nil {
+				st = d.adjustLive(j, d.LiveFn(j))
+				checkedAny = true
+			}
+			if d.sessionClosed(j, sess, st) {
+				d.skip(j, "the session closed (track_closed_sessions is off)")
+			}
 		}
-		if DriverFor(j.Harness).ManagesOwnLifecycle(j) {
-			continue
-		}
-		if j.Location != nil && j.Location.Kind == "wrapper" && deliver.WrapperAlive(d.Paths, j.Location.Target) {
-			continue
-		}
-		sess := d.Sessions[store.SessionKey(j.Harness, j.SessionID)]
-		suspect := (sess != nil && sess.Ended) ||
-			(j.Location != nil && j.Location.Kind == "wrapper") ||
-			(j.PID > 0 && !proc.Alive(j.PID))
-		if !suspect && !full {
-			continue
-		}
-		var st *live.State
-		if j.SessionID != "" && d.LiveFn != nil {
-			st = d.adjustLive(j, d.LiveFn(j))
-			checkedAny = true
-		}
-		if d.sessionClosed(j, sess, st) {
-			d.skip(j, "the session closed (track_closed_sessions is off)")
-		}
-	}
+	})
 	if full && checkedAny {
 		d.lastClosedCheck = now
 	}
@@ -575,20 +594,68 @@ func (d *Daemon) wantAwake() (bool, string) {
 	return false, ""
 }
 
-// applyScope follows changes to the scope: a session chosen after it stalled
-// is scheduled, and a pending resume that is no longer in scope is dropped.
-func (d *Daemon) applyScope() {
+func (d *Daemon) scopeHasDeadWrapper() bool {
+	for _, list := range [][]scope.Entry{d.Scope.Chosen, d.Scope.Excluded} {
+		for _, e := range list {
+			if e.Wrapper != "" && !deliver.WrapperAlive(d.Paths, e.Wrapper) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (d *Daemon) pruneDeadWrapperMessages() {
+	msgPath := messages.Path(d.Paths)
+	st, cacheable := statStamp(msgPath)
+	if !d.messagesStamp.known || !cacheable || st != d.messagesStamp {
+		d.messagesWrappers = nil
+		if st.exists {
+			if m, err := messages.Load(d.Paths); err == nil {
+				for _, r := range m.Rules {
+					if r.Wrapper != "" {
+						d.messagesWrappers = append(d.messagesWrappers, r.Wrapper)
+					}
+				}
+			}
+		}
+		if cacheable {
+			d.messagesStamp = st
+		} else {
+			d.messagesStamp = fileStamp{}
+		}
+	}
+	hasDead := false
+	for _, id := range d.messagesWrappers {
+		if !deliver.WrapperAlive(d.Paths, id) {
+			hasDead = true
+			break
+		}
+	}
+	if !hasDead {
+		return
+	}
 	_ = messages.Update(d.Paths, func(m *messages.Messages) (bool, error) {
 		return m.PruneWrappers(func(id string) bool { return deliver.WrapperAlive(d.Paths, id) }), nil
 	})
-	// Read afresh inside a file lock so pruning never undoes a concurrent `continuum choose`.
-	if sc, err := scope.Update(d.Paths, func(cur scope.Scope) (scope.Scope, bool, error) {
-		changed := cur.PruneWrappers(func(id string) bool { return deliver.WrapperAlive(d.Paths, id) })
-		return cur, changed, nil
-	}); err == nil {
-		d.Scope = sc
-	} else {
-		d.logf("scope: %v", err)
+	d.messagesStamp = fileStamp{}
+}
+
+// applyScope follows changes to the scope: a session chosen after it stalled
+// is scheduled, and a pending resume that is no longer in scope is dropped.
+func (d *Daemon) applyScope() {
+	d.pruneDeadWrapperMessages()
+	if d.scopeHasDeadWrapper() {
+		// Read afresh inside a file lock so pruning never undoes a concurrent `continuum choose`.
+		if sc, err := scope.Update(d.Paths, func(cur scope.Scope) (scope.Scope, bool, error) {
+			changed := cur.PruneWrappers(func(id string) bool { return deliver.WrapperAlive(d.Paths, id) })
+			return cur, changed, nil
+		}); err == nil {
+			d.Scope = sc
+			d.scopeStamp = fileStamp{}
+		} else {
+			d.logf("scope: %v", err)
+		}
 	}
 	now := d.Now()
 	for _, j := range d.Jobs {

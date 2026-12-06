@@ -377,12 +377,14 @@ type TerminalApp struct {
 func (a *TerminalApp) MatchesProcess(line string) bool { return anyMatch(a.procRes, line) }
 
 type Rules struct {
-	blocking     []*regexp.Regexp
-	Version      int                     `json:"version"`
-	Defaults     Defaults                `json:"defaults"`
-	Harnesses    map[string]*Harness     `json:"harnesses"`
-	Multiplexers map[string]*Multiplexer `json:"multiplexers"`
-	TerminalApps map[string]*TerminalApp `json:"terminal_apps"`
+	blocking      []*regexp.Regexp
+	harnessNames  []string
+	muxByPriority []*Multiplexer
+	Version       int                     `json:"version"`
+	Defaults      Defaults                `json:"defaults"`
+	Harnesses     map[string]*Harness     `json:"harnesses"`
+	Multiplexers  map[string]*Multiplexer `json:"multiplexers"`
+	TerminalApps  map[string]*TerminalApp `json:"terminal_apps"`
 }
 
 // Load returns the embedded rules merged with an optional override file.
@@ -560,7 +562,37 @@ func (r *Rules) compile() error {
 	if len(r.Defaults.UnknownResetBackoffSeconds) == 0 {
 		r.Defaults.UnknownResetBackoffSeconds = []int{900, 1800, 3600}
 	}
+	r.harnessNames = computeHarnessNames(r.Harnesses)
+	r.muxByPriority = computeMultiplexersByPriority(r.Multiplexers)
 	return nil
+}
+
+func computeHarnessNames(harnesses map[string]*Harness) []string {
+	names := make([]string, 0, len(harnesses))
+	for n := range harnesses {
+		if n != "generic" {
+			names = append(names, n)
+		}
+	}
+	sort.Strings(names)
+	if _, ok := harnesses["generic"]; ok {
+		names = append(names, "generic")
+	}
+	return names
+}
+
+func computeMultiplexersByPriority(muxes map[string]*Multiplexer) []*Multiplexer {
+	out := make([]*Multiplexer, 0, len(muxes))
+	for _, m := range muxes {
+		out = append(out, m)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Priority != out[j].Priority {
+			return out[i].Priority < out[j].Priority
+		}
+		return out[i].Name < out[j].Name
+	})
+	return out
 }
 
 // Harness returns the named harness, falling back to "generic".
@@ -573,32 +605,18 @@ func (r *Rules) Harness(name string) *Harness {
 
 // HarnessNames returns harness names sorted, "generic" last.
 func (r *Rules) HarnessNames() []string {
-	var names []string
-	for n := range r.Harnesses {
-		if n != "generic" {
-			names = append(names, n)
-		}
+	if len(r.harnessNames) == len(r.Harnesses) {
+		return r.harnessNames
 	}
-	sort.Strings(names)
-	if _, ok := r.Harnesses["generic"]; ok {
-		names = append(names, "generic")
-	}
-	return names
+	return computeHarnessNames(r.Harnesses)
 }
 
 // MultiplexersByPriority returns multiplexers, innermost first.
 func (r *Rules) MultiplexersByPriority() []*Multiplexer {
-	out := make([]*Multiplexer, 0, len(r.Multiplexers))
-	for _, m := range r.Multiplexers {
-		out = append(out, m)
+	if len(r.muxByPriority) == len(r.Multiplexers) {
+		return r.muxByPriority
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Priority != out[j].Priority {
-			return out[i].Priority < out[j].Priority
-		}
-		return out[i].Name < out[j].Name
-	})
-	return out
+	return computeMultiplexersByPriority(r.Multiplexers)
 }
 
 func (h *Harness) Prompt(d Defaults) string {

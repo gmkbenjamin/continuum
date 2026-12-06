@@ -4,7 +4,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestExtraDirsSkipsEmptyBase(t *testing.T) {
@@ -69,6 +71,53 @@ func TestParentOfSelf(t *testing.T) {
 	}
 	if got := Parent(os.Getpid()); got != os.Getppid() {
 		t.Fatalf("Parent(self) = %d, want %d", got, os.Getppid())
+	}
+	ppid, name, ok := Info(os.Getpid())
+	if !ok || ppid != os.Getppid() || name == "" {
+		t.Fatalf("Info(self) = (%d, %q, %v), want ppid=%d ok=true", ppid, name, ok, os.Getppid())
+	}
+}
+
+func TestCachedHelpReusesAndInvalidatesOnBinaryChange(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script test")
+	}
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "fake-cli")
+	countFile := filepath.Join(dir, "calls")
+	writeScript := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(bin, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeScript("#!/bin/sh\necho x >> '" + countFile + "'\nprintf 'Commands:\\n  agents\\n'\n")
+
+	out1 := CachedHelp(bin, time.Minute)
+	out2 := CachedHelp(bin, time.Minute)
+	if out1 != out2 || !HelpLists(out1, "agents") {
+		t.Fatalf("unexpected cached help: %q vs %q", out1, out2)
+	}
+	raw, err := os.ReadFile(countFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls := len(strings.Fields(string(raw))); calls != 1 {
+		t.Fatalf("expected CachedHelp to spawn binary once, got %d calls", calls)
+	}
+
+	// Updating the binary changes its size/mtime and invalidates the cache immediately.
+	writeScript("#!/bin/sh\necho x >> '" + countFile + "'\nprintf 'Commands:\\n  sessions\\n'\n")
+	// Ensure mtime differs even on coarse filesystems.
+	future := time.Now().Add(5 * time.Second)
+	_ = os.Chtimes(bin, future, future)
+	out3 := CachedHelp(bin, time.Minute)
+	if !HelpLists(out3, "sessions") || HelpLists(out3, "agents") {
+		t.Fatalf("expected updated help after binary change, got %q", out3)
+	}
+	raw, _ = os.ReadFile(countFile)
+	if calls := len(strings.Fields(string(raw))); calls != 2 {
+		t.Fatalf("expected 2 total calls after binary update, got %d", calls)
 	}
 }
 

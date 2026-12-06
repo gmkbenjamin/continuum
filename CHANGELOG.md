@@ -2,6 +2,13 @@
 
 All notable changes to Continuum. Versions follow [Semantic Versioning](https://semver.org).
 
+## [0.20.5] - 2026-12-06
+
+- Cache live session lists, process tables, working directories, and `--help` checks within resolution passes and stop rebuilding `state.json` on idle daemon ticks, eliminating repeated `claude`, `muse`, `ps`, and `lsof` subprocess storms.
+- Read process metadata (`Info`, `StartTime`) directly from the macOS kernel (`sysctl`) and Linux `/proc` (`Info`, `List`) instead of spawning `ps`.
+- Stop unconditional state writes on idle transcript scans, scan Antigravity `transcript.jsonl` directly without walking steps or reading `transcript_full.jsonl`, cache subagent header checks, stat-cache config/scope/messages reads, and prevent a tight spin loop if a Codex quota poll finishes while settings or spool are blocked.
+- Eliminate hot-path heap allocations in the PTY wrapper's ring buffer and ANSI screen emulator (`0 B/op`, `0 allocs/op`) and fix a stale-line map leak that re-scanned the rendered screen every 500ms while idle.
+
 ## [0.20.4] - 2026-12-04
 
 - Count each confirmed conversation once in `continuum status`. Show terminals awaiting a conversation ID separately.

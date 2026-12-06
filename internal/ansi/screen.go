@@ -1,7 +1,7 @@
 package ansi
 
 import (
-	"strconv"
+	"bytes"
 	"strings"
 	"unicode/utf8"
 )
@@ -134,12 +134,20 @@ func clamp(v, lo, hi int) int {
 // String is the screen's text, one line per row, trailing spaces removed.
 func (s *Screen) String() string {
 	var b strings.Builder
+	b.Grow(len(s.grid) * (s.cols + 1))
 	for i, row := range s.grid {
 		if i > 0 {
 			b.WriteByte('\n')
 		}
-		line := strings.ReplaceAll(string(row), string(wideTail), "")
-		b.WriteString(strings.TrimRight(line, " "))
+		end := len(row)
+		for end > 0 && (row[end-1] == ' ' || row[end-1] == wideTail) {
+			end--
+		}
+		for j := 0; j < end; j++ {
+			if row[j] != wideTail {
+				b.WriteRune(row[j])
+			}
+		}
 	}
 	return b.String()
 }
@@ -153,6 +161,23 @@ func (s *Screen) Write(p []byte) {
 	}
 	for i := 0; i < len(data); {
 		c := data[i]
+		if c >= 0x20 && c < 0x7f {
+			if s.wrapNext || s.x >= s.cols {
+				s.x = 0
+				s.lineFeed()
+				s.wrapNext = false
+			}
+			s.grid[s.y][s.x] = rune(c)
+			s.dim[s.y][s.x] = s.faint || s.grayFG
+			if s.x+1 >= s.cols {
+				s.x = s.cols - 1
+				s.wrapNext = true
+			} else {
+				s.x++
+			}
+			i++
+			continue
+		}
 		switch {
 		case c == 0x1b:
 			n, ok := s.escape(data[i:])
@@ -267,19 +292,31 @@ func (s *Screen) lineFeed() {
 
 func (s *Screen) scrollUp(n int) {
 	for ; n > 0; n-- {
+		evicted := s.grid[s.top]
+		evictedDim := s.dim[s.top]
 		copy(s.grid[s.top:s.bot], s.grid[s.top+1:s.bot+1])
-		s.grid[s.bot] = blankRow(s.cols)
 		copy(s.dim[s.top:s.bot], s.dim[s.top+1:s.bot+1])
-		s.dim[s.bot] = blankDim(s.cols)
+		for i := range evicted {
+			evicted[i] = ' '
+			evictedDim[i] = false
+		}
+		s.grid[s.bot] = evicted
+		s.dim[s.bot] = evictedDim
 	}
 }
 
 func (s *Screen) scrollDown(n int) {
 	for ; n > 0; n-- {
+		evicted := s.grid[s.bot]
+		evictedDim := s.dim[s.bot]
 		copy(s.grid[s.top+1:s.bot+1], s.grid[s.top:s.bot])
-		s.grid[s.top] = blankRow(s.cols)
 		copy(s.dim[s.top+1:s.bot+1], s.dim[s.top:s.bot])
-		s.dim[s.top] = blankDim(s.cols)
+		for i := range evicted {
+			evicted[i] = ' '
+			evictedDim[i] = false
+		}
+		s.grid[s.top] = evicted
+		s.dim[s.top] = evictedDim
 	}
 }
 
@@ -340,6 +377,29 @@ func (s *Screen) escape(d []byte) (int, bool) {
 	return 2, true
 }
 
+// parseASCIIInt parses an unsigned decimal integer from b, trimming ASCII
+// spaces and returning 0 if empty or invalid (matching strconv.Atoi on CSI
+// params where errors become 0).
+func parseASCIIInt(b []byte) int {
+	for len(b) > 0 && (b[0] == ' ' || b[0] == '\t') {
+		b = b[1:]
+	}
+	for len(b) > 0 && (b[len(b)-1] == ' ' || b[len(b)-1] == '\t') {
+		b = b[:len(b)-1]
+	}
+	if len(b) == 0 {
+		return 0
+	}
+	n := 0
+	for _, ch := range b {
+		if ch < '0' || ch > '9' {
+			return 0
+		}
+		n = n*10 + int(ch-'0')
+	}
+	return n
+}
+
 // csi handles a control sequence after "ESC [".
 func (s *Screen) csi(d []byte) (int, bool) {
 	j := 0
@@ -353,24 +413,35 @@ func (s *Screen) csi(d []byte) (int, bool) {
 		return 0, false
 	}
 	final := d[j]
-	raw := string(d[:j])
-	private := strings.HasPrefix(raw, "?")
-	if len(raw) > 0 && strings.ContainsRune("<=>", rune(raw[0])) {
+	raw := d[:j]
+	private := len(raw) > 0 && raw[0] == '?'
+	if len(raw) > 0 && (raw[0] == '<' || raw[0] == '=' || raw[0] == '>') {
 		return j + 1, true
 	}
-	raw = strings.TrimPrefix(raw, "?")
+	if private {
+		raw = raw[1:]
+	}
 	if final == 'm' && !private {
 		s.applySGR(raw)
 		s.wrapNext = false
 		return j + 1, true
 	}
-	var params []int
-	for _, f := range strings.Split(raw, ";") {
-		if k := strings.IndexByte(f, ':'); k >= 0 {
-			f = f[:k]
+	var paramsBuf [16]int
+	params := paramsBuf[:0]
+	for start := 0; ; {
+		end := start
+		for end < len(raw) && raw[end] != ';' {
+			end++
 		}
-		n, _ := strconv.Atoi(strings.TrimSpace(f))
-		params = append(params, n)
+		field := raw[start:end]
+		if k := bytes.IndexByte(field, ':'); k >= 0 {
+			field = field[:k]
+		}
+		params = append(params, parseASCIIInt(field))
+		if end >= len(raw) {
+			break
+		}
+		start = end + 1
 	}
 	arg := func(i, def int) int {
 		if i < len(params) && params[i] > 0 {
@@ -510,12 +581,35 @@ func (s *Screen) altScreen(on, saveCursor bool) {
 // BracketedPaste reports whether the program enabled DECSET ?2004h.
 func (s *Screen) BracketedPaste() bool { return s.bracketedPaste }
 
-func (s *Screen) applySGR(raw string) {
-	fields := strings.Split(raw, ";")
-	params := make([]int, len(fields))
-	for i, field := range fields {
-		p, _, _ := strings.Cut(field, ":")
-		params[i], _ = strconv.Atoi(p)
+func (s *Screen) applySGR(raw []byte) {
+	if len(raw) == 0 {
+		s.faint, s.grayFG = false, false
+		return
+	}
+	type fieldSpan struct {
+		start, end int
+		param      int
+	}
+	var spanBuf [16]fieldSpan
+	spans := spanBuf[:0]
+	var paramBuf [16]int
+	params := paramBuf[:0]
+	for start := 0; ; {
+		end := start
+		for end < len(raw) && raw[end] != ';' {
+			end++
+		}
+		field := raw[start:end]
+		if k := bytes.IndexByte(field, ':'); k >= 0 {
+			field = field[:k]
+		}
+		p := parseASCIIInt(field)
+		spans = append(spans, fieldSpan{start: start, end: end, param: p})
+		params = append(params, p)
+		if end >= len(raw) {
+			break
+		}
+		start = end + 1
 	}
 	for i := 0; i < len(params); i++ {
 		p := params[i]
@@ -532,14 +626,25 @@ func (s *Screen) applySGR(raw string) {
 			s.grayFG = false
 		case p == 38 || p == 48 || p == 58:
 			values := params[i+1:]
-			if _, subparams, ok := strings.Cut(fields[i], ":"); ok {
-				parts := strings.Split(subparams, ":")
-				values = make([]int, len(parts))
-				for j, part := range parts {
-					values[j], _ = strconv.Atoi(part)
+			field := raw[spans[i].start:spans[i].end]
+			colonIdx := bytes.IndexByte(field, ':')
+			colon := colonIdx >= 0
+			var subBuf [8]int
+			if colon {
+				sub := field[colonIdx+1:]
+				values = subBuf[:0]
+				for sStart := 0; ; {
+					sEnd := sStart
+					for sEnd < len(sub) && sub[sEnd] != ':' {
+						sEnd++
+					}
+					values = append(values, parseASCIIInt(sub[sStart:sEnd]))
+					if sEnd >= len(sub) {
+						break
+					}
+					sStart = sEnd + 1
 				}
 			}
-			colon := strings.ContainsRune(fields[i], ':')
 			n, gray := colorParameters(values, colon)
 			if !colon {
 				i += n

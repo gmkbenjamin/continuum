@@ -34,17 +34,7 @@ func Alive(pid int) bool {
 
 // Info returns the parent pid and command name of pid.
 func Info(pid int) (ppid int, name string, ok bool) {
-	out, err := Run(2*time.Second, "", "ps", "-o", "ppid=", "-o", "comm=", "-p", strconv.Itoa(pid))
-	if err != nil {
-		return 0, "", false
-	}
-	fields := strings.Fields(strings.TrimSpace(out))
-	if len(fields) < 2 {
-		return 0, "", false
-	}
-	ppid, _ = strconv.Atoi(fields[0])
-	name = strings.Join(fields[1:], " ")
-	return ppid, filepath.Base(name), true
+	return infoUnix(pid)
 }
 
 func extraDirs(home string) []string {
@@ -79,6 +69,9 @@ type Process struct {
 
 // List returns every process with its command line.
 func List() ([]Process, error) {
+	if ps, ok := listUnix(); ok {
+		return ps, nil
+	}
 	out, err := Run(5*time.Second, "", "ps", "-axww", "-o", "pid=", "-o", "args=")
 	if err != nil {
 		return nil, err
@@ -167,6 +160,9 @@ func State(pid int) string {
 
 // StartTime returns when pid started (to the second).
 func StartTime(pid int) (time.Time, bool) {
+	if t, ok := startTimeUnix(pid); ok {
+		return t, true
+	}
 	// In the C locale: ps writes the date in the user's language and order
 	// otherwise ("Fri 13 Nov" in Australia, "Fr. 13 Nov." in Germany).
 	out, err := run(2*time.Second, "", append(os.Environ(), "LC_ALL=C"), "ps", "-o", "lstart=", "-p", strconv.Itoa(pid))

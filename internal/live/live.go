@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/continuum-dev/continuum/internal/proc"
@@ -106,7 +107,131 @@ type Finder struct {
 	Alive   func(pid int) bool
 	HelpOK  func(bin string, tokens []string) bool
 	Timeout time.Duration
+
+	cache *finderCache
 }
+
+type cachedList struct {
+	sessions []Session
+	ok       bool
+}
+
+type finderCache struct {
+	mu           sync.Mutex
+	procsDone    bool
+	procs        []proc.Process
+	procsErr     error
+	cwd          map[int]string
+	args         map[int][]string
+	alive        map[int]bool
+	helpOK       map[string]bool
+	command      map[string]cachedList
+	registryDir  map[string]cachedList
+	registryFile map[string]cachedList
+}
+
+// Cached returns a Finder sharing f's callbacks that memoizes expensive
+// lookups (process list, working directories, args, external session commands,
+// and registry reads) for the lifetime of a single resolution pass.
+func (f *Finder) Cached() *Finder {
+	if f == nil {
+		return nil
+	}
+	if f.cache != nil {
+		return f
+	}
+	c := &finderCache{
+		cwd:          map[int]string{},
+		args:         map[int][]string{},
+		alive:        map[int]bool{},
+		helpOK:       map[string]bool{},
+		command:      map[string]cachedList{},
+		registryDir:  map[string]cachedList{},
+		registryFile: map[string]cachedList{},
+	}
+	cp := *f
+	cp.cache = c
+	if orig := f.Procs; orig != nil {
+		cp.Procs = func() ([]proc.Process, error) {
+			c.mu.Lock()
+			if c.procsDone {
+				ps, err := c.procs, c.procsErr
+				c.mu.Unlock()
+				return ps, err
+			}
+			c.mu.Unlock()
+			ps, err := orig()
+			c.mu.Lock()
+			c.procs, c.procsErr, c.procsDone = ps, err, true
+			c.mu.Unlock()
+			return ps, err
+		}
+	}
+	if orig := f.Cwd; orig != nil {
+		cp.Cwd = func(pid int) string {
+			c.mu.Lock()
+			if v, ok := c.cwd[pid]; ok {
+				c.mu.Unlock()
+				return v
+			}
+			c.mu.Unlock()
+			v := orig(pid)
+			c.mu.Lock()
+			c.cwd[pid] = v
+			c.mu.Unlock()
+			return v
+		}
+	}
+	if orig := f.Args; orig != nil {
+		cp.Args = func(pid int) []string {
+			c.mu.Lock()
+			if v, ok := c.args[pid]; ok {
+				c.mu.Unlock()
+				return v
+			}
+			c.mu.Unlock()
+			v := orig(pid)
+			c.mu.Lock()
+			c.args[pid] = v
+			c.mu.Unlock()
+			return v
+		}
+	}
+	if orig := f.Alive; orig != nil {
+		cp.Alive = func(pid int) bool {
+			c.mu.Lock()
+			if v, ok := c.alive[pid]; ok {
+				c.mu.Unlock()
+				return v
+			}
+			c.mu.Unlock()
+			v := orig(pid)
+			c.mu.Lock()
+			c.alive[pid] = v
+			c.mu.Unlock()
+			return v
+		}
+	}
+	if orig := f.HelpOK; orig != nil {
+		cp.HelpOK = func(bin string, tokens []string) bool {
+			key := bin + "\x00" + strings.Join(tokens, "\x00")
+			c.mu.Lock()
+			if v, ok := c.helpOK[key]; ok {
+				c.mu.Unlock()
+				return v
+			}
+			c.mu.Unlock()
+			v := orig(bin, tokens)
+			c.mu.Lock()
+			c.helpOK[key] = v
+			c.mu.Unlock()
+			return v
+		}
+	}
+	return &cp
+}
+
+const helpCacheTTL = 5 * time.Minute
 
 // Default uses the real system.
 func Default() *Finder {
@@ -117,7 +242,7 @@ func Default() *Finder {
 		Cwd:   proc.Cwd,
 		Alive: proc.Alive,
 		HelpOK: func(bin string, tokens []string) bool {
-			out := proc.CurrentHelp(bin)
+			out := proc.CachedHelp(bin, helpCacheTTL)
 			for _, t := range tokens {
 				if !proc.HelpLists(out, t) {
 					return false
@@ -260,8 +385,23 @@ func (f *Finder) fromCommand(ls *rules.LiveSessions, q Query) ([]Session, bool) 
 	for i, a := range ls.Command {
 		argv[i] = expand(a, q)
 	}
+	var cacheKey string
+	if f.cache != nil {
+		cacheKey = strings.Join(argv, "\x00")
+		f.cache.mu.Lock()
+		if hit, ok := f.cache.command[cacheKey]; ok {
+			f.cache.mu.Unlock()
+			return append([]Session(nil), hit.sessions...), hit.ok
+		}
+		f.cache.mu.Unlock()
+	}
 	out, err := f.Run(f.Timeout, argv...)
 	if err != nil {
+		if f.cache != nil {
+			f.cache.mu.Lock()
+			f.cache.command[cacheKey] = cachedList{}
+			f.cache.mu.Unlock()
+		}
 		return nil, false
 	}
 	out = strings.TrimSpace(out)
@@ -269,6 +409,11 @@ func (f *Finder) fromCommand(ls *rules.LiveSessions, q Query) ([]Session, bool) 
 	for out != "" && out[0] != '[' && out[0] != '{' {
 		i := strings.IndexByte(out, '\n')
 		if i < 0 {
+			if f.cache != nil {
+				f.cache.mu.Lock()
+				f.cache.command[cacheKey] = cachedList{}
+				f.cache.mu.Unlock()
+			}
 			return nil, false
 		}
 		out = strings.TrimSpace(out[i+1:])
@@ -280,22 +425,50 @@ func (f *Finder) fromCommand(ls *rules.LiveSessions, q Query) ([]Session, bool) 
 			Sessions *[]map[string]any `json:"sessions"`
 		}
 		if json.Unmarshal([]byte(out), &wrapped) != nil || wrapped.Sessions == nil {
+			if f.cache != nil {
+				f.cache.mu.Lock()
+				f.cache.command[cacheKey] = cachedList{}
+				f.cache.mu.Unlock()
+			}
 			return nil, false
 		}
 		raw = *wrapped.Sessions
 	} else if json.Unmarshal([]byte(out), &raw) != nil {
+		if f.cache != nil {
+			f.cache.mu.Lock()
+			f.cache.command[cacheKey] = cachedList{}
+			f.cache.mu.Unlock()
+		}
 		return nil, false
 	}
 	list := make([]Session, 0, len(raw))
 	for _, m := range raw {
 		list = append(list, fromMap(m))
 	}
+	if f.cache != nil {
+		f.cache.mu.Lock()
+		f.cache.command[cacheKey] = cachedList{sessions: append([]Session(nil), list...), ok: true}
+		f.cache.mu.Unlock()
+	}
 	return list, true
 }
 
 func (f *Finder) fromRegistry(dir string) ([]Session, bool) {
+	if f.cache != nil {
+		f.cache.mu.Lock()
+		if hit, ok := f.cache.registryDir[dir]; ok {
+			f.cache.mu.Unlock()
+			return append([]Session(nil), hit.sessions...), hit.ok
+		}
+		f.cache.mu.Unlock()
+	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
+		if f.cache != nil {
+			f.cache.mu.Lock()
+			f.cache.registryDir[dir] = cachedList{}
+			f.cache.mu.Unlock()
+		}
 		return nil, false
 	}
 	var list []Session
@@ -317,17 +490,40 @@ func (f *Finder) fromRegistry(dir string) ([]Session, bool) {
 		}
 		list = append(list, s)
 	}
+	if f.cache != nil {
+		f.cache.mu.Lock()
+		f.cache.registryDir[dir] = cachedList{sessions: append([]Session(nil), list...), ok: true}
+		f.cache.mu.Unlock()
+	}
 	return list, true
 }
 
 // fromRegistryFile reads a JSON array of open sessions. A missing file means
 // no session is open; an unreadable one means nothing is known.
 func (f *Finder) fromRegistryFile(path string) ([]Session, bool) {
+	if f.cache != nil {
+		f.cache.mu.Lock()
+		if hit, ok := f.cache.registryFile[path]; ok {
+			f.cache.mu.Unlock()
+			return append([]Session(nil), hit.sessions...), hit.ok
+		}
+		f.cache.mu.Unlock()
+	}
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
+		if f.cache != nil {
+			f.cache.mu.Lock()
+			f.cache.registryFile[path] = cachedList{ok: true}
+			f.cache.mu.Unlock()
+		}
 		return nil, true
 	}
 	if err != nil {
+		if f.cache != nil {
+			f.cache.mu.Lock()
+			f.cache.registryFile[path] = cachedList{}
+			f.cache.mu.Unlock()
+		}
 		return nil, false
 	}
 	var rows []map[string]any
@@ -336,6 +532,11 @@ func (f *Finder) fromRegistryFile(path string) ([]Session, bool) {
 			Sessions []map[string]any `json:"sessions"`
 		}
 		if json.Unmarshal(data, &wrapped) != nil {
+			if f.cache != nil {
+				f.cache.mu.Lock()
+				f.cache.registryFile[path] = cachedList{}
+				f.cache.mu.Unlock()
+			}
 			return nil, false
 		}
 		rows = wrapped.Sessions
@@ -350,6 +551,11 @@ func (f *Finder) fromRegistryFile(path string) ([]Session, bool) {
 			s.Kind = "interactive"
 		}
 		list = append(list, s)
+	}
+	if f.cache != nil {
+		f.cache.mu.Lock()
+		f.cache.registryFile[path] = cachedList{sessions: append([]Session(nil), list...), ok: true}
+		f.cache.mu.Unlock()
 	}
 	return list, true
 }

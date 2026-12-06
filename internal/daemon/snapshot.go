@@ -154,6 +154,20 @@ func buildSnapshot(
 	if now.IsZero() {
 		now = time.Now()
 	}
+	finder = finder.Cached()
+	homes := cfg.Homes()
+	binaries := map[string]string{}
+	binaryOf := func(h *rules.Harness) string {
+		if h == nil || h.LiveSessions == nil || len(h.LiveSessions.Command) == 0 {
+			return ""
+		}
+		if bin, ok := binaries[h.Name]; ok {
+			return bin
+		}
+		bin, _ := deliver.Binary(cfg, h)
+		binaries[h.Name] = bin
+		return bin
+	}
 	var out []SnapshotSession
 	seen := map[string]bool{}
 	index := map[string]int{}
@@ -164,8 +178,12 @@ func buildSnapshot(
 			if h.LiveSessions == nil || !cfg.HarnessEnabled(name) {
 				continue
 			}
-			bin, _ := deliver.Binary(cfg, h)
-			list, _ := finder.List(h, live.Query{Bin: bin, Homes: cfg.Homes()})
+			ls := h.LiveSessions
+			if len(ls.Command) == 0 && ls.RegistryDir == "" && ls.RegistryFile == "" {
+				continue
+			}
+			bin := binaryOf(h)
+			list, _ := finder.List(h, live.Query{Bin: bin, Homes: homes})
 			for _, s := range list {
 				if s.SessionID == "" {
 					continue
@@ -212,11 +230,7 @@ func buildSnapshot(
 	}
 
 	wrappers := deliver.LiveWrappers(p)
-	var procs []proc.Process
-	if len(wrappers) > 0 {
-		procs, _ = finder.Procs()
-	}
-	bindings := ResolveWrapperBindings(r, sessions, instances, wrappers, procs, finder.Cwd)
+	bindings := resolveWrapperBindings(r, sessions, instances, wrappers, finder.Procs, finder.Cwd)
 	// A hook can record a switch even before the new session is tracked.
 	owners := make(map[string]string, len(wrappers))
 	for key, w := range bindings {
@@ -292,14 +306,16 @@ func buildSnapshot(
 			if h := r.Harness(s.Harness); h != nil && (pending || now.Sub(s.LastSeen) < 12*time.Hour) && (h.LiveSessions != nil || len(h.DesktopApps) > 0) {
 				checkPID := ks.PID
 				if checkPID > 0 {
-					if _, name, ok := proc.Info(checkPID); !ok || !h.IsHarnessProcess(name) {
+					if !proc.Alive(checkPID) {
+						checkPID = 0
+					} else if _, name, ok := proc.Info(checkPID); !ok || !h.IsHarnessProcess(name) {
 						checkPID = 0
 					}
 				}
-				bin, _ := deliver.Binary(cfg, h)
+				bin := binaryOf(h)
 				st := finder.Lookup(h, live.Query{
 					SessionID: s.SessionID, Cwd: s.Cwd, PID: checkPID, Bin: bin,
-					Entrypoint: s.Entrypoint, Homes: cfg.Homes(),
+					Entrypoint: s.Entrypoint, Homes: homes,
 				})
 				ks.Open, ks.Checked = st.Open, st.Checked
 				switch {
@@ -447,11 +463,10 @@ func (d *Daemon) maybePublishSnapshot(wasDirty bool) {
 	if !d.PublishSnapshot {
 		return
 	}
-	now := d.Now()
-	if !wasDirty && !d.lastSnapshot.IsZero() && now.Sub(d.lastSnapshot) < 10*time.Second {
+	if !wasDirty && !d.lastSnapshot.IsZero() {
 		return
 	}
-	d.lastSnapshot = now
+	d.lastSnapshot = d.Now()
 	if err := SaveSnapshot(d.Paths, d.SnapshotNow()); err != nil {
 		d.debugf("save state snapshot: %v", err)
 	}

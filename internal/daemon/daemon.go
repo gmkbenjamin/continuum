@@ -86,11 +86,49 @@ type Daemon struct {
 	lastOpenCodeScan   time.Time
 	lastClosedCheck    time.Time
 	lastSnapshot       time.Time
+	lastHousekeep      time.Time
 	dirty              bool
+	offsetsDirty       bool
 	spoolHandled       []string
 	spoolBlocked       bool
 	settingsUnreadable bool
 	codexQuotaPoll     codexQuotaPoll
+	liveFinder         *live.Finder
+	configStamp        fileStamp
+	scopeStamp         fileStamp
+	messagesStamp      fileStamp
+	messagesWrappers   []string
+}
+
+type fileStamp struct {
+	known   bool
+	exists  bool
+	size    int64
+	modNano int64
+}
+
+func statStamp(path string) (fileStamp, bool) {
+	st, err := os.Stat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return fileStamp{known: true, exists: false}, true
+		}
+		return fileStamp{}, false
+	}
+	// Files modified within the last 2s may be updated again inside the same
+	// coarse filesystem timestamp tick, so only cache older mtimes.
+	cacheable := time.Since(st.ModTime()) > 2*time.Second
+	return fileStamp{known: true, exists: true, size: st.Size(), modNano: st.ModTime().UnixNano()}, cacheable
+}
+
+func (d *Daemon) withCachedLive(fn func()) {
+	if d.liveFinder != nil {
+		fn()
+		return
+	}
+	d.liveFinder = live.Default().Cached()
+	defer func() { d.liveFinder = nil }()
+	fn()
 }
 
 // New loads state from disk.
@@ -223,19 +261,37 @@ func (d *Daemon) reconcileLoadedJobs() {
 }
 
 func (d *Daemon) reload() {
-	cfg, err := core.LoadConfig(d.Paths.Config)
-	d.settingsUnreadable = err != nil
-	if err != nil {
-		d.warnf("config %s unreadable, pausing resumes: %v", d.Paths.Config, err)
-	} else {
-		d.Config = cfg
+	cfgStamp, cfgCacheable := statStamp(d.Paths.Config)
+	if d.settingsUnreadable || !d.configStamp.known || !cfgCacheable || cfgStamp != d.configStamp {
+		cfg, err := core.LoadConfig(d.Paths.Config)
+		d.settingsUnreadable = err != nil
+		if err != nil {
+			d.configStamp = fileStamp{}
+			d.warnf("config %s unreadable, pausing resumes: %v", d.Paths.Config, err)
+		} else {
+			d.Config = cfg
+			if cfgCacheable {
+				d.configStamp = cfgStamp
+			} else {
+				d.configStamp = fileStamp{}
+			}
+		}
 	}
-	sc, err := scope.Load(d.Paths)
-	if err != nil {
-		d.settingsUnreadable = true
-		d.warnf("scope %s unreadable, pausing resumes: %v", scope.Path(d.Paths), err)
-	} else {
-		d.Scope = sc
+	scStamp, scCacheable := statStamp(scope.Path(d.Paths))
+	if d.settingsUnreadable || !d.scopeStamp.known || !scCacheable || scStamp != d.scopeStamp {
+		sc, err := scope.Load(d.Paths)
+		if err != nil {
+			d.scopeStamp = fileStamp{}
+			d.settingsUnreadable = true
+			d.warnf("scope %s unreadable, pausing resumes: %v", scope.Path(d.Paths), err)
+		} else {
+			d.Scope = sc
+			if scCacheable {
+				d.scopeStamp = scStamp
+			} else {
+				d.scopeStamp = fileStamp{}
+			}
+		}
 	}
 	r, err := rules.Cached(d.Paths.Rules)
 	if err != nil {
@@ -270,10 +326,20 @@ func (d *Daemon) Run(stop <-chan struct{}) {
 				wait = max(until, 200*time.Millisecond)
 			}
 		}
+		var quotaDone <-chan struct{}
+		if !d.settingsUnreadable && !d.spoolBlocked {
+			quotaDone = d.codexQuotaPoll.done
+		}
 		select {
-		case <-d.codexQuotaPoll.done:
+		case <-quotaDone:
 		case <-stop:
-			d.save()
+			if d.dirty {
+				d.save()
+			} else if d.offsetsDirty && !d.baseline {
+				if d.saveState(d.Paths.Offsets, d.Offsets) {
+					d.offsetsDirty = false
+				}
+			}
 			if d.Awake != nil {
 				d.Awake.Set(false, "")
 			}
@@ -374,6 +440,10 @@ func (d *Daemon) Tick() {
 	wasDirty := d.dirty || savedDue
 	if d.dirty {
 		d.save()
+	} else if d.offsetsDirty && !d.baseline {
+		if d.saveState(d.Paths.Offsets, d.Offsets) {
+			d.offsetsDirty = false
+		}
 	}
 	d.maybePublishSnapshot(wasDirty)
 }
@@ -386,6 +456,7 @@ func (d *Daemon) save() bool {
 		return false
 	}
 	d.dirty = false
+	d.offsetsDirty = false
 	return true
 }
 

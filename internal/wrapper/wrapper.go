@@ -217,6 +217,7 @@ func Run(o Options) (int, error) {
 		reportedShown = map[string]bool{}
 		lastOutput    time.Time
 		changed       bool
+		staleDirty    bool
 		turnGen       uint64
 		writeMu       sync.Mutex
 	)
@@ -269,15 +270,15 @@ func Run(o Options) (int, error) {
 				submitted := draft.Feed(buf[:n])
 				if draft.userInput {
 					// User input may answer or dismiss a blocking menu.
-					sinceInput = ansi.NewRing(16 * 1024)
-					if r.BlockingDialog(shownText()) != "" {
+					sinceInput.Reset()
+					if !draft.uncertain && r.BlockingDialog(shownText()) != "" {
 						draft.uncertain = true
 					}
 				}
 				if submitted {
 					// A submitted prompt starts a new turn; older limit text
 					// on screen must not be re-detected from the ring.
-					ring = ansi.NewRing(16 * 1024)
+					ring.Reset()
 					markStale()
 					turnGen++
 				}
@@ -302,9 +303,12 @@ func Run(o Options) (int, error) {
 				mu.Lock()
 				ring.Write(buf[:n])
 				sinceInput.Write(buf[:n])
-				guard(func() { screen.Write(buf[:n]) })
+				if screenAlive {
+					safeScreenWrite(screen, buf[:n], &screenAlive)
+				}
 				lastOutput = time.Now()
 				changed = true
+				staleDirty = true
 				mu.Unlock()
 				_, _ = o.Stdout.Write(buf[:n])
 			}
@@ -323,6 +327,7 @@ func Run(o Options) (int, error) {
 		reported := map[string]bool{} // signature -> reported in current turn
 		var seenGen uint64
 		stalled := false
+		lastCols, lastRows := cols, rows
 		tick := time.NewTicker(500 * time.Millisecond)
 		defer tick.Stop()
 		for {
@@ -430,7 +435,7 @@ func Run(o Options) (int, error) {
 					}
 					if saved != "" && mode == core.DraftSubmit {
 						mu.Lock()
-						sinceInput = ansi.NewRing(16 * 1024)
+						sinceInput.Reset()
 						mu.Unlock()
 						if _, err := child.Write([]byte("\r")); err != nil {
 							return err.Error(), false
@@ -452,12 +457,13 @@ func Run(o Options) (int, error) {
 					// next limit output is not cleared along with the old text.
 					mu.Lock()
 					markStale()
-					ring = ansi.NewRing(16 * 1024)
-					sinceInput = ansi.NewRing(16 * 1024)
+					ring.Reset()
+					sinceInput.Reset()
 					draft.Reset()
 					draft.hadInput = false
 					turnGen++
 					changed = false
+					staleDirty = false
 					mu.Unlock()
 					if _, err := child.Write([]byte(req.Text)); err != nil {
 						return err.Error(), true
@@ -510,18 +516,20 @@ func Run(o Options) (int, error) {
 				}
 			}
 			if interactive {
-				if c, rr, err := term.GetSize(int(o.Stdout.Fd())); err == nil {
+				if c, rr, err := term.GetSize(int(o.Stdout.Fd())); err == nil && (c != lastCols || rr != lastRows) {
+					lastCols, lastRows = c, rr
 					mu.Lock()
 					guard(func() { screen.Resize(c, rr) })
 					mu.Unlock()
 				}
 			}
 			// Old copies of a stale message that scrolled away are forgotten
-			// on every tick, not only when the screen settles, so one shown
-			// again later is new; only between frames (no output for a
+			// once output pauses, not only when the screen settles, so one
+			// shown again later is new; only between frames (no output for a
 			// moment), never half way through a redraw.
 			mu.Lock()
-			if len(stale) > 0 && time.Since(lastOutput) > 200*time.Millisecond {
+			if len(stale) > 0 && staleDirty && time.Since(lastOutput) > 200*time.Millisecond {
+				staleDirty = false
 				forget(shownText(), stale)
 			}
 			mu.Unlock()
@@ -686,6 +694,15 @@ func freshLines(screen string, stale map[string]int) string {
 	return strings.Join(out, "\n")
 }
 
+func safeScreenWrite(screen *ansi.Screen, p []byte, alive *bool) {
+	defer func() {
+		if recover() != nil {
+			*alive = false
+		}
+	}()
+	screen.Write(p)
+}
+
 // forget lowers each stale count to the copies screen still shows.
 func forget(screen string, stale map[string]int) {
 	shown := map[string]int{}
@@ -695,7 +712,9 @@ func forget(screen string, stale map[string]int) {
 		}
 	}
 	for k, n := range stale {
-		if shown[k] < n {
+		if shown[k] == 0 {
+			delete(stale, k)
+		} else if shown[k] < n {
 			stale[k] = shown[k]
 		}
 	}
