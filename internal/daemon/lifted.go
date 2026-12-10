@@ -128,6 +128,13 @@ func liftedFor(j *core.Job, ev core.Event) (string, bool) {
 	if !sameAccountOf(j.Harness, j.TranscriptPath, ev.Harness, ev.TranscriptPath) {
 		return "", false
 	}
+	if (j.ResetKnown && !j.ResetAt.After(ev.At)) || (!j.ResetKnown && j.WaitingOpen) {
+		// The limit has already reset (or was lifted, or a resume already
+		// reached the point of finding the session unreachable): the resume
+		// only waits for the session to be reachable. Moving that check up
+		// isn't the limit coming back early.
+		return "", false
+	}
 	switch {
 	case ev.Kind == core.KindLimitReset:
 		if !ev.At.After(j.LimitAt) {
@@ -190,6 +197,11 @@ func (d *Daemon) limitLifted(ev core.Event) {
 		}
 		if d.unreachableForLift(j) {
 			d.debugf("%s: %s, but the session is closed/unreachable and cannot be resumed closed; leaving it", j.Key, why)
+			continue
+		}
+		if j.WaitingOpen && j.ResetKnown && !j.ResetAt.After(d.Now()) {
+			// An answer read late, after the reset: the resume only waits
+			// for the session to be reachable.
 			continue
 		}
 		d.lift(j, ev.At, why, false)

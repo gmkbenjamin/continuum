@@ -1,11 +1,14 @@
 package daemon
 
 import (
+	"fmt"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/continuum-dev/continuum/internal/core"
+	"github.com/continuum-dev/continuum/internal/deliver"
 )
 
 // weeklyLimit: session s hit a weekly limit (reset 3 days away), read from
@@ -235,5 +238,55 @@ func TestFailedLiftIsNotRepeated(t *testing.T) {
 		TranscriptPath: filepath.Join(h.claude, "projects", "-work-other", "s2.jsonl"), At: h.now, Source: "transcript"})
 	if j.DueAt.After(h.now.Add(time.Minute)) {
 		t.Fatalf("a reset used didn't lift it: due %v", j.DueAt)
+	}
+}
+
+// Once the limit has reset, a resume still waiting for the session to be
+// reachable isn't lifted by another session's answer: moving that check up
+// would only announce "Limit back early" again on every answer. Without a
+// known reset, the first resume attempt finding the session unreachable
+// shows the same.
+func TestAnswerAfterTheResetDoesntLiftAWaitingResume(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		resetIn time.Duration // 0: the limit didn't say when it resets
+		wait    time.Duration
+	}{
+		{"known reset", 30 * time.Minute, 32 * time.Minute},
+		{"unknown reset", 0, 16 * time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := setup(t)
+			var titles []string
+			cfg := `{"claude_home": ` + jsonStr(h.claude) + `, "codex_home": ` + jsonStr(h.codex) + `, "scan_panes": false, "poll_seconds": 1}`
+			if err := os.WriteFile(h.d.Paths.Config, []byte(cfg), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			h.d.reload()
+			h.d.NotifyFn = func(title, body string) { titles = append(titles, title) }
+			limit := weeklyLimit(h, "s1", "You've hit your weekly limit")
+			limit.ResetAt = time.Time{}
+			if tc.resetIn > 0 {
+				limit.ResetAt = h.now.Add(tc.resetIn)
+			}
+			h.d.Handle(limit)
+			j := h.d.Jobs["claude:s1"]
+			h.fail = fmt.Errorf("%w; %w", deliver.ErrNoRoute, deliver.ErrStillOpen)
+			h.advance(tc.wait)
+			if j.State != core.StatePending || !j.WaitingOpen {
+				t.Fatalf("want a wait for the open session: %s waiting %v", j.State, j.WaitingOpen)
+			}
+			due := j.DueAt
+			h.advance(5 * time.Second)
+			h.d.Handle(answer(h, "s2", "claude-opus-5-5", h.now.Add(-time.Minute)))
+			if !j.LiftedAt.IsZero() || !j.DueAt.Equal(due) {
+				t.Fatalf("lifted while waiting for the session: lifted %v due %v want %v", j.LiftedAt, j.DueAt, due)
+			}
+			for _, title := range titles {
+				if title == "Limit back early" {
+					t.Fatalf("notified %v", titles)
+				}
+			}
+		})
 	}
 }

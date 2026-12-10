@@ -2,6 +2,11 @@
 
 All notable changes to Continuum. Versions follow [Semantic Versioning](https://semver.org).
 
+## [0.20.6] - 2026-12-10
+
+- Stop repeated false "Limit back early" alerts after a usage limit has already reset. Answers in another session of the same account no longer move up a resume that is only waiting for its session to become reachable.
+- Wait for Codex's prompt to settle empty after clearing a draft before typing the resume, and stop if a menu or prompt opens while clearing.
+
 ## [0.20.5] - 2026-12-06
 
 - Cache live session lists, process tables, working directories, and `--help` checks within resolution passes and stop rebuilding `state.json` on idle daemon ticks, eliminating repeated `claude`, `muse`, `ps`, and `lsof` subprocess storms.
