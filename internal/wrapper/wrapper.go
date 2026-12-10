@@ -34,6 +34,8 @@ var (
 	draftRestoreDelay = 300 * time.Millisecond
 )
 
+const draftClearTimeout = time.Second
+
 // ptyProcess is the per-OS pseudo-terminal child.
 type ptyProcess interface {
 	io.Reader
@@ -422,15 +424,43 @@ func Run(o Options) (int, error) {
 								note += "; draft saved to " + backup.Name()
 							}
 						}()
+						mu.Lock()
+						sinceInput.Reset()
+						mu.Unlock()
 						if _, err := child.Write(clearDraftInput(saved, cursor, uncertain)); err != nil {
 							return err.Error(), true
 						}
-						time.Sleep(draftClearDelay)
-						mu.Lock()
-						text, found, _ := screenPromptDraft()
-						mu.Unlock()
-						if !found || text != "" {
-							return "could not confirm that the existing input was cleared", true
+						// The editor may redraw after the first check. Wait for a
+						// settled, empty prompt without sending any more keys.
+						deadline := time.Now().Add(draftClearTimeout)
+						var emptySince time.Time
+						for {
+							mu.Lock()
+							text, found, _ := screenPromptDraft()
+							now := time.Now()
+							if !found || text != "" {
+								emptySince = time.Time{}
+							} else if emptySince.IsZero() {
+								emptySince = now
+							}
+							cleared := !emptySince.IsZero() && now.Sub(emptySince) >= draftClearDelay
+							if cleared {
+								dialog = r.BlockingDialogAnywhere(ansi.Strip(sinceInput.String()))
+								if dialog == "" {
+									guard(func() { dialog = r.BlockingDialog(screen.String()) })
+								}
+							}
+							mu.Unlock()
+							if dialog != "" {
+								return fmt.Sprintf("a menu or prompt opened while clearing the draft (%q)", dialog), true
+							}
+							if cleared {
+								break
+							}
+							if time.Until(deadline) <= 0 {
+								return "could not confirm that the existing input was cleared", true
+							}
+							time.Sleep(min(draftClearDelay/2, time.Until(deadline)))
 						}
 					}
 					if saved != "" && mode == core.DraftSubmit {

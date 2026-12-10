@@ -274,10 +274,11 @@ func TestWrapperDedupAcrossRedrawsAndResetOnEnter(t *testing.T) {
 // movement (\x1b[D/\x1b[C), Ctrl+A/E/U/K, Backspace, Up-arrow recall, and
 // Enter submission, recording submitted lines and final unsubmitted draft.
 const fakeLineEditorScript = `
-import os, sys, tty, termios, select
+import os, sys, tty, termios, select, time
 
 out_path = sys.argv[1]
-recalled = sys.argv[2] if len(sys.argv) > 2 else ""
+recalled = sys.argv[2]
+clear_delay = float(sys.argv[3])
 fd = sys.stdin.fileno()
 old = termios.tcgetattr(fd)
 tty.setraw(fd)
@@ -297,8 +298,11 @@ with open(out_path + ".ready", "x"):
     pass
 try:
     while True:
-        r, _, _ = select.select([fd], [], [], 0.2)
+        r, _, _ = select.select([fd], [], [], 0.01 if clear_delay and not buf else 0.2)
         if not r:
+            if clear_delay and not buf:
+                # A TUI can keep redrawing its status even with an empty prompt.
+                render()
             continue
         ch = os.read(fd, 4096)
         if not ch:
@@ -351,7 +355,10 @@ try:
                 buf = buf[:cur]; render(); i += 1; continue
             if b in (127, 8):
                 if cur > 0:
-                    del buf[cur-1]; cur -= 1; render()
+                    del buf[cur-1]; cur -= 1
+                    if not buf and clear_delay:
+                        time.sleep(clear_delay)
+                    render()
                 i += 1; continue
             if b == 4: # Ctrl+D exit sentinel
                 raise EOFError()
@@ -368,7 +375,7 @@ finally:
         f.write("DRAFT:" + "".join(buf) + "\n")
 `
 
-func runDraftScenario(t *testing.T, mode string, userInput []byte, recalled string, duringDelivery ...string) string {
+func runDraftScenario(t *testing.T, mode string, userInput []byte, recalled, duringDelivery string, clearDelay time.Duration) string {
 	t.Helper()
 	oldClear, oldSubmit, oldRestore := draftClearDelay, draftSubmitDelay, draftRestoreDelay
 	draftClearDelay, draftSubmitDelay, draftRestoreDelay = 40*time.Millisecond, 120*time.Millisecond, 120*time.Millisecond
@@ -393,7 +400,7 @@ func runDraftScenario(t *testing.T, mode string, userInput []byte, recalled stri
 		defer close(done)
 		_, _ = Run(Options{
 			Harness: "antigravity",
-			Argv:    []string{"python3", "-c", fakeLineEditorScript, outFile, recalled},
+			Argv:    []string{"python3", "-c", fakeLineEditorScript, outFile, recalled, fmt.Sprint(clearDelay.Seconds())},
 			Stdin:   in,
 			Stdout:  devnull,
 		})
@@ -428,14 +435,14 @@ func runDraftScenario(t *testing.T, mode string, userInput []byte, recalled stri
 	if err := os.WriteFile(reqPath, reqData, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if len(duringDelivery) > 0 {
+	if duringDelivery != "" {
 		for i := 0; i < 150; i++ {
 			if _, err := os.Stat(reqPath + ".inflight"); err == nil {
 				break
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
-		if _, err := inW.WriteString(duringDelivery[0]); err != nil {
+		if _, err := inW.WriteString(duringDelivery); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -461,16 +468,23 @@ func runDraftScenario(t *testing.T, mode string, userInput []byte, recalled stri
 func TestWrapperDraftRestoreMode(t *testing.T) {
 	// Cursor sits right in the middle of "banked": "when click on bank|ed reset"
 	input := append([]byte("when click on baned reset"), []byte("\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D\x1b[Dk")...)
-	got := runDraftScenario(t, core.DraftRestore, input, "")
+	got := runDraftScenario(t, core.DraftRestore, input, "", "", 0)
 	want := "SUBMIT:Continue.\nDRAFT:when click on banked reset\n"
 	if got != want {
 		t.Fatalf("restore mode mismatch:\ngot:\n%s\nwant:\n%s", got, want)
 	}
 }
 
+func TestWrapperDraftRestoreWaitsForSlowClear(t *testing.T) {
+	got := runDraftScenario(t, core.DraftRestore, []byte("original draft"), "", "", 250*time.Millisecond)
+	if want := "SUBMIT:Continue.\nDRAFT:original draft\n"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
 func TestWrapperDraftSubmitMode(t *testing.T) {
 	input := append([]byte("when click on baned reset"), []byte("\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D\x1b[Dk")...)
-	got := runDraftScenario(t, core.DraftSubmit, input, "")
+	got := runDraftScenario(t, core.DraftSubmit, input, "", "", 0)
 	want := "SUBMIT:when click on banked reset\nSUBMIT:Continue.\nDRAFT:\n"
 	if got != want {
 		t.Fatalf("submit mode mismatch:\ngot:\n%s\nwant:\n%s", got, want)
@@ -479,7 +493,7 @@ func TestWrapperDraftSubmitMode(t *testing.T) {
 
 func TestWrapperDraftUncertainFallsBackToScreen(t *testing.T) {
 	// User pressed Up arrow to recall a draft from agent history.
-	got := runDraftScenario(t, core.DraftRestore, []byte("\x1b[A"), "recalled draft prompt")
+	got := runDraftScenario(t, core.DraftRestore, []byte("\x1b[A"), "recalled draft prompt", "", 0)
 	want := "SUBMIT:Continue.\nDRAFT:recalled draft prompt\n"
 	if got != want {
 		t.Fatalf("screen fallback restore mismatch:\ngot:\n%s\nwant:\n%s", got, want)
@@ -487,14 +501,14 @@ func TestWrapperDraftUncertainFallsBackToScreen(t *testing.T) {
 }
 
 func TestWrapperMultilineDraftAndConcurrentTyping(t *testing.T) {
-	got := runDraftScenario(t, core.DraftRestore, []byte("\x1b[200~first line\nsecond line\x1b[201~"), "", "!")
+	got := runDraftScenario(t, core.DraftRestore, []byte("\x1b[200~first line\nsecond line\x1b[201~"), "", "!", 0)
 	if want := "SUBMIT:Continue.\nDRAFT:first line\nsecond line!\n"; got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }
 
 func TestWrapperSubmitStopsWhenEnterKeepsDraftOpen(t *testing.T) {
-	got := runDraftScenario(t, core.DraftSubmit, []byte("draft\\"), "")
+	got := runDraftScenario(t, core.DraftSubmit, []byte("draft\\"), "", "", 0)
 	if want := "DRAFT:draft\\\n\n"; got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
