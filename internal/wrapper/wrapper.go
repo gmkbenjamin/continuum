@@ -375,8 +375,10 @@ func Run(o Options) (int, error) {
 					// as the box. It is told apart by two things together: it is
 					// the last message sent, and the agent's cursor, which stays
 					// where typing goes, is further down. The input box is then
-					// not on the model's screen at all.
-					if draft.sent != "" && compactDraft(screenDraft) == compactDraft(draft.sent) {
+					// not on the model's screen at all. Only for agents known to
+					// keep their cursor in the box: one that parks it under its
+					// footer would have text left in its box read as sent.
+					if sent := compactDraft(draft.sent); h.CursorAtInput && sent != "" && compactDraft(screenDraft) == sent {
 						echo := false
 						guard(func() { echo = screen.CursorBelowPrompt() })
 						if echo {
@@ -500,7 +502,6 @@ func Run(o Options) (int, error) {
 						dialog = r.BlockingDialogAnywhere(ansi.Strip(sinceInput.String()))
 						text, found, _ := screenPromptDraft()
 						draft.Reset()
-						draft.sent = saved
 						mu.Unlock()
 						if dialog != "" {
 							return fmt.Sprintf("the draft was submitted and a menu or prompt opened (%q)", dialog), true
@@ -544,14 +545,22 @@ func Run(o Options) (int, error) {
 						if _, err := child.Write(restore); err != nil {
 							return err.Error(), true
 						}
-						time.Sleep(draftClearDelay)
-						mu.Lock()
-						text, found, _ = screenPromptDraft()
-						draft.SetText(saved)
-						if !found || compactDraft(saved) != compactDraft(text) {
-							draft.uncertain = true
+						// The editor draws the text as it takes it in: give a slow
+						// one the time the clear gets.
+						restored := false
+						for deadline := time.Now().Add(draftClearTimeout); !restored; {
+							time.Sleep(draftClearDelay)
+							mu.Lock()
+							text, found, _ = screenPromptDraft()
+							restored = found && compactDraft(saved) == compactDraft(text)
+							mu.Unlock()
+							if time.Until(deadline) <= 0 {
+								break
+							}
 						}
-						restored := !draft.uncertain
+						mu.Lock()
+						draft.SetText(saved)
+						draft.uncertain = !restored
 						mu.Unlock()
 						if !restored {
 							return "the resume prompt was sent but the draft restore could not be confirmed", true

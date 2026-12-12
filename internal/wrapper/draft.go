@@ -2,6 +2,7 @@ package wrapper
 
 import (
 	"bytes"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -59,6 +60,11 @@ func (d *draftBuffer) Uncertain() bool { return d.uncertain }
 // whether a real (non-pasted, non-escaped) Enter submit occurred.
 func (d *draftBuffer) Feed(p []byte) (submitted bool) {
 	d.userInput = false
+	defer func() { // also when the read ends inside a sequence
+		if d.userInput {
+			d.hadInput = true
+		}
+	}()
 	data := p
 	if len(d.pending) > 0 {
 		data = append(append([]byte(nil), d.pending...), p...)
@@ -115,63 +121,8 @@ func (d *draftBuffer) Feed(p []byte) (submitted bool) {
 				return submitted
 			}
 			i += n
-		case b == '\r':
-			d.userInput = true
-			submitted = d.enter() || submitted
-			i++
-		case b == '\n':
-			d.userInput = true
-			d.insertRune('\n')
-			i++
-		case b == 0x03: // Ctrl+C: often clears the input box in TUIs
-			d.runes = nil
-			d.cursor = 0
-			d.uncertain = true
-			i++
-		case b == 0x7f || b == 0x08: // Backspace
-			if d.cursor > 0 {
-				d.runes = append(d.runes[:d.cursor-1], d.runes[d.cursor:]...)
-				d.cursor--
-			}
-			i++
-		case b == 0x04: // Ctrl+D (delete forward)
-			if d.cursor < len(d.runes) {
-				d.runes = append(d.runes[:d.cursor], d.runes[d.cursor+1:]...)
-			}
-			i++
-		case b == 0x01: // Ctrl+A (line start)
-			d.cursor = d.lineStart()
-			i++
-		case b == 0x05: // Ctrl+E (line end)
-			d.cursor = d.lineEnd()
-			i++
-		case b == 0x02: // Ctrl+B (left)
-			if d.cursor > 0 {
-				d.cursor--
-			}
-			i++
-		case b == 0x06: // Ctrl+F (right)
-			if d.cursor < len(d.runes) {
-				d.cursor++
-			}
-			i++
-		case b == 0x15: // Ctrl+U (kill to line start)
-			start := d.lineStart()
-			d.runes = append(d.runes[:start], d.runes[d.cursor:]...)
-			d.cursor = start
-			i++
-		case b == 0x0b: // Ctrl+K (kill to line end)
-			end := d.lineEnd()
-			d.runes = append(d.runes[:d.cursor], d.runes[end:]...)
-			i++
-		case b == 0x17: // Ctrl+W (kill word backward)
-			d.killWordBack()
-			i++
-		case b == '\t': // Tab completion may mutate text
-			d.uncertain = true
-			i++
-		case b < 0x20:
-			d.uncertain = true
+		case b < 0x20 || b == 0x7f:
+			submitted = d.control(b) || submitted
 			i++
 		default:
 			if !utf8.FullRune(data[i:]) {
@@ -191,8 +142,151 @@ func (d *draftBuffer) Feed(p []byte) (submitted bool) {
 			d.hadInput = true
 		}
 	}
-	if d.userInput {
-		d.hadInput = true
+	return submitted
+}
+
+// control applies one control character and reports whether it submitted.
+func (d *draftBuffer) control(b byte) (submitted bool) {
+	switch b {
+	case '\r':
+		submitted = d.enter()
+	case '\n':
+		d.insertRune('\n')
+	case 0x03: // Ctrl+C: often clears the input box in TUIs
+		d.runes = nil
+		d.cursor = 0
+		d.uncertain = true
+	case 0x7f, 0x08: // Backspace
+		if d.cursor > 0 {
+			d.runes = append(d.runes[:d.cursor-1], d.runes[d.cursor:]...)
+			d.cursor--
+		}
+	case 0x04: // Ctrl+D (delete forward)
+		d.deleteForward()
+	case 0x01: // Ctrl+A (line start)
+		d.cursor = d.lineStart()
+	case 0x05: // Ctrl+E (line end)
+		d.cursor = d.lineEnd()
+	case 0x02: // Ctrl+B (left)
+		if d.cursor > 0 {
+			d.cursor--
+		}
+	case 0x06: // Ctrl+F (right)
+		if d.cursor < len(d.runes) {
+			d.cursor++
+		}
+	case 0x15: // Ctrl+U (kill to line start)
+		start := d.lineStart()
+		d.runes = append(d.runes[:start], d.runes[d.cursor:]...)
+		d.cursor = start
+	case 0x0b: // Ctrl+K (kill to line end)
+		end := d.lineEnd()
+		d.runes = append(d.runes[:d.cursor], d.runes[end:]...)
+	case 0x17: // Ctrl+W (kill word backward)
+		d.killWordBack()
+	default: // Tab completion and anything else may mutate text
+		d.uncertain = true
+	}
+	return submitted
+}
+
+func (d *draftBuffer) deleteForward() {
+	if d.cursor < len(d.runes) {
+		d.runes = append(d.runes[:d.cursor], d.runes[d.cursor+1:]...)
+	}
+}
+
+// Windows virtual-key codes and control-key state bits of a key event.
+const (
+	vkBack, vkReturn              = 0x08, 0x0D
+	vkEnd, vkHome                 = 0x23, 0x24
+	vkLeft, vkUp, vkRight, vkDown = 0x25, 0x26, 0x27, 0x28
+	vkDelete                      = 0x2E
+	win32Alt, win32Ctrl           = 0x01 | 0x02, 0x04 | 0x08
+	win32Shift                    = 0x10
+)
+
+// win32Key applies one key event of Windows' win32-input-mode,
+// CSI Vk ; Sc ; Uc ; Kd ; Cs ; Rc _. A console hosting the agent's
+// pseudoconsole sends every keystroke this way instead of as plain bytes:
+// without reading them the draft, and what was sent, would never be known
+// there.
+func (d *draftBuffer) win32Key(params string) (submitted bool) {
+	f := [6]int{5: 1} // Vk, Sc, Uc, Kd, Cs default to 0, Rc to 1
+	for i, p := range strings.Split(params, ";") {
+		if i >= len(f) || p == "" {
+			continue
+		}
+		n, err := strconv.Atoi(p)
+		if err != nil {
+			d.uncertain, d.userInput = true, true
+			return false
+		}
+		f[i] = n
+	}
+	vk, uc, down, state := f[0], rune(f[2]), f[3] != 0, f[4]
+	if !down {
+		return false // release
+	}
+	switch vk {
+	case 0x10, 0x11, 0x12, 0x14, 0x5B, 0x5C, 0x90, 0x91, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5:
+		return false // Shift, Ctrl, Alt, a lock or the Windows key by itself
+	}
+	d.userInput = true
+	alt, ctrl := state&win32Alt != 0, state&win32Ctrl != 0
+	for n := min(max(f[5], 1), 4096); n > 0; n-- {
+		switch {
+		case vk == vkReturn:
+			if alt || ctrl || state&win32Shift != 0 {
+				d.insertRune('\n') // newline inside the draft
+			} else {
+				submitted = d.enter() || submitted
+			}
+		case vk == vkBack && (alt || ctrl):
+			d.uncertain = true
+		case uc == 0:
+			switch {
+			case vk == vkLeft && ctrl && !alt && state&win32Shift == 0:
+				d.cursor = d.wordLeft()
+			case vk == vkRight && ctrl && !alt && state&win32Shift == 0:
+				d.cursor = d.wordRight()
+			case alt || ctrl || state&win32Shift != 0: // Shift may select, or do nothing
+				d.uncertain = true
+			case vk == vkLeft:
+				if d.cursor > 0 {
+					d.cursor--
+				}
+			case vk == vkRight:
+				if d.cursor < len(d.runes) {
+					d.cursor++
+				}
+			case vk == vkHome:
+				d.cursor = d.lineStart()
+			case vk == vkEnd:
+				d.cursor = d.lineEnd()
+			case vk == vkDelete:
+				d.deleteForward()
+			default: // Up/Down recall history; function keys may do anything
+				d.uncertain = true
+			}
+		case uc < 0x20 || uc == 0x7f:
+			submitted = d.control(byte(uc)) || submitted
+		case uc >= 0xD800 && uc <= 0xDFFF: // half of a surrogate pair
+			d.uncertain = true
+		case alt && !ctrl:
+			switch uc {
+			case 'b', 'B':
+				d.cursor = d.wordLeft()
+			case 'f', 'F':
+				d.cursor = d.wordRight()
+			default:
+				d.uncertain = true
+			}
+		case ctrl && !alt:
+			d.uncertain = true
+		default: // a character, AltGr combinations included
+			d.insertRune(uc)
+		}
 	}
 	return submitted
 }
@@ -323,6 +417,9 @@ func (d *draftBuffer) consumeEscape(data []byte) (consumed int, complete, submit
 		}
 		seq := string(data[:j+1])
 		final := data[j]
+		if final == '_' {
+			return j + 1, true, d.win32Key(seq[2:j])
+		}
 		switch {
 		case seq == "\x1b[I" || seq == "\x1b[O", final == 'R' || final == 'c' || final == 'n',
 			final == 'u' && strings.HasPrefix(seq, "\x1b[?"):
@@ -362,9 +459,7 @@ func (d *draftBuffer) consumeEscape(data []byte) (consumed int, complete, submit
 		case seq == "\x1b[F" || seq == "\x1b[4~" || seq == "\x1b[8~":
 			d.cursor = d.lineEnd()
 		case seq == "\x1b[3~":
-			if d.cursor < len(d.runes) {
-				d.runes = append(d.runes[:d.cursor], d.runes[d.cursor+1:]...)
-			}
+			d.deleteForward()
 		case seq == "\x1b[1;5D" || seq == "\x1b[1;3D" || seq == "\x1b[1;9D":
 			d.cursor = d.wordLeft()
 		case seq == "\x1b[1;5C" || seq == "\x1b[1;3C" || seq == "\x1b[1;9C":

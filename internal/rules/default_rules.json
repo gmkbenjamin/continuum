@@ -63,6 +63,8 @@
       "display_name": "Claude Code",
       "homepage": "https://claude.com/product/claude-code",
       "binary": "claude",
+      "_cursor_at_input": "Keeps the terminal cursor at the caret of its input box (seen with Claude Code 2.1.346).",
+      "cursor_at_input": true,
       "process_names": ["claude", "Claude"],
       "process_name_patterns": ["^\\d+\\.\\d+\\.\\d+(?:[-+][0-9A-Za-z.]+)?$"],
       "_process_name_patterns": "The native installer runs Claude Code from a binary named after its version (e.g. 2.1.322), which is what tmux reports.",
@@ -121,6 +123,8 @@
       "display_name": "Codex",
       "homepage": "https://github.com/openai/codex",
       "binary": "codex",
+      "_cursor_at_input": "Keeps the terminal cursor at the caret of its input box (seen with Codex 0.177.1).",
+      "cursor_at_input": true,
       "process_names": ["codex", "Codex"],
       "native_grace_seconds": 30,
       "desktop_apps": [

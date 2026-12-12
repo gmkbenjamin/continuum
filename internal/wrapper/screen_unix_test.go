@@ -282,6 +282,7 @@ import os, sys, tty, termios, select, time
 out_path = sys.argv[1]
 recalled = sys.argv[2]
 clear_delay = float(sys.argv[3])
+draw_delay = float(sys.argv[4]) if len(sys.argv) > 4 else 0
 fd = sys.stdin.fileno()
 old = termios.tcgetattr(fd)
 tty.setraw(fd)
@@ -366,7 +367,10 @@ try:
             if b == 4: # Ctrl+D exit sentinel
                 raise EOFError()
             if b >= 32:
-                buf.insert(cur, chr(b)); cur += 1; render()
+                buf.insert(cur, chr(b)); cur += 1
+                if draw_delay:
+                    time.sleep(draw_delay)
+                render()
             i += 1
 except EOFError:
     pass
@@ -380,14 +384,14 @@ finally:
 
 func runDraftScenario(t *testing.T, mode string, userInput []byte, recalled, duringDelivery string, clearDelay time.Duration) string {
 	t.Helper()
-	out, _ := runDraftScript(t, fakeLineEditorScript, []string{recalled, fmt.Sprint(clearDelay.Seconds())}, mode, userInput, duringDelivery)
+	out, _ := runDraftScript(t, "antigravity", fakeLineEditorScript, []string{recalled, fmt.Sprint(clearDelay.Seconds())}, mode, userInput, duringDelivery)
 	return out
 }
 
 // runDraftScript wraps a fake editor, types userInput into it and delivers a
 // resume. It returns what the editor recorded and the note the wrapper left for
 // the daemon, if the delivery did not go through.
-func runDraftScript(t *testing.T, script string, args []string, mode string, userInput []byte, duringDelivery string, then ...string) (recorded, note string) {
+func runDraftScript(t *testing.T, harness, script string, args []string, mode string, userInput []byte, duringDelivery string, then ...string) (recorded, note string) {
 	t.Helper()
 	oldClear, oldSubmit, oldRestore := draftClearDelay, draftSubmitDelay, draftRestoreDelay
 	draftClearDelay, draftSubmitDelay, draftRestoreDelay = 40*time.Millisecond, 120*time.Millisecond, 120*time.Millisecond
@@ -411,7 +415,7 @@ func runDraftScript(t *testing.T, script string, args []string, mode string, use
 	go func() {
 		defer close(done)
 		_, _ = Run(Options{
-			Harness: "antigravity",
+			Harness: harness,
 			Argv:    append([]string{"python3", "-c", script, outFile}, args...),
 			Stdin:   in,
 			Stdout:  devnull,
@@ -510,6 +514,15 @@ func TestWrapperDraftRestoreWaitsForSlowClear(t *testing.T) {
 	}
 }
 
+// An editor that draws each character as it takes it in has not shown the
+// whole restored draft by the first look at the screen.
+func TestWrapperDraftRestoreWaitsForSlowDraw(t *testing.T) {
+	got, note := runDraftScript(t, "antigravity", fakeLineEditorScript, []string{"", "0", "0.01"}, core.DraftRestore, []byte("original draft"), "")
+	if want := "SUBMIT:Continue.\nDRAFT:original draft\n"; got != want || note != "" {
+		t.Fatalf("got %q with note %q, want %q delivered", got, note, want)
+	}
+}
+
 func TestWrapperDraftSubmitMode(t *testing.T) {
 	input := append([]byte("when click on baned reset"), []byte("\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D\x1b[Dk")...)
 	got := runDraftScenario(t, core.DraftSubmit, input, "", "", 0)
@@ -603,7 +616,7 @@ func TestWrapperSentMessageIsNotADraft(t *testing.T) {
 		{"sent", "keep an eye on the site\r"},
 		{"then Enter on the empty box", "keep an eye on the site\r\r"},
 	} {
-		got, note := runDraftScript(t, fakeTranscriptScript, []string{"shown"}, core.DraftRestore, []byte(tc.input), "")
+		got, note := runDraftScript(t, "codex", fakeTranscriptScript, []string{"shown"}, core.DraftRestore, []byte(tc.input), "")
 		if want := "SUBMIT:keep an eye on the site\nSUBMIT:Continue.\nDRAFT:\n"; got != want || note != "" {
 			t.Errorf("%s: got %q with note %q, want %q delivered", tc.name, got, note, want)
 		}
@@ -613,7 +626,7 @@ func TestWrapperSentMessageIsNotADraft(t *testing.T) {
 // The resume Continuum typed is a sent message too: once the user touches the
 // keyboard, it is the one on screen behind the marker.
 func TestWrapperDeliveredResumeIsNotADraft(t *testing.T) {
-	got, note := runDraftScript(t, fakeTranscriptScript, []string{"shown"}, core.DraftRestore, []byte("keep an eye on the site\r"), "", "x\x7f")
+	got, note := runDraftScript(t, "codex", fakeTranscriptScript, []string{"shown"}, core.DraftRestore, []byte("keep an eye on the site\r"), "", "x\x7f")
 	if want := "SUBMIT:keep an eye on the site\nSUBMIT:Continue.\nSUBMIT:Continue.\nDRAFT:\n"; got != want || note != "" {
 		t.Fatalf("got %q with note %q, want %q delivered", got, note, want)
 	}
@@ -623,20 +636,22 @@ func TestWrapperDeliveredResumeIsNotADraft(t *testing.T) {
 // box, not against that message in the transcript: with the box missing from
 // the model, nothing is typed and the draft stays.
 func TestWrapperDraftRepeatingTheSentMessageIsKept(t *testing.T) {
-	got, note := runDraftScript(t, fakeTranscriptScript, []string{"shown"}, core.DraftRestore, []byte("continue\rcontinue"), "")
+	got, note := runDraftScript(t, "codex", fakeTranscriptScript, []string{"shown"}, core.DraftRestore, []byte("continue\rcontinue"), "")
 	if want := "SUBMIT:continue\nDRAFT:continue\n"; got != want || !strings.Contains(note, "could not verify the existing input against the prompt") {
 		t.Fatalf("got %q with note %q, want %q and a refusal", got, note, want)
 	}
 }
 
-// Text behind a prompt marker stays protected unless both signs agree: no
-// cursor to go by, or no record of what was sent (Up was pressed before Enter).
+// Text behind a prompt marker stays protected unless every sign agrees: no
+// cursor to go by, no record of what was sent (Up was pressed before Enter),
+// or an agent whose cursor is not known to stay in its input box.
 func TestWrapperScreenDraftStaysProtected(t *testing.T) {
-	for _, tc := range []struct{ name, cursor, input, sent string }{
-		{"hidden cursor", "hidden", "keep an eye on the site\r", "keep an eye on the site"},
-		{"unknown sent text", "shown", "\x1b[Akeep\r", "[Akeep"},
+	for _, tc := range []struct{ name, harness, cursor, input, sent string }{
+		{"hidden cursor", "codex", "hidden", "keep an eye on the site\r", "keep an eye on the site"},
+		{"unknown sent text", "codex", "shown", "\x1b[Akeep\r", "[Akeep"},
+		{"agent not known to keep its cursor in the box", "antigravity", "shown", "keep an eye on the site\r", "keep an eye on the site"},
 	} {
-		got, note := runDraftScript(t, fakeTranscriptScript, []string{tc.cursor}, core.DraftRestore, []byte(tc.input), "")
+		got, note := runDraftScript(t, tc.harness, fakeTranscriptScript, []string{tc.cursor}, core.DraftRestore, []byte(tc.input), "")
 		if want := "SUBMIT:" + tc.sent + "\nDRAFT:\n"; got != want || !strings.Contains(note, "could not confirm that the existing input was cleared") {
 			t.Errorf("%s: got %q with note %q, want %q and an unconfirmed clear", tc.name, got, note, want)
 		}
@@ -647,7 +662,7 @@ func TestWrapperScreenDraftStaysProtected(t *testing.T) {
 // says nothing about what the box holds: refuse without typing, so the daemon
 // can use another route or retry.
 func TestWrapperSentMessageIsNotReadAsAnUncertainDraft(t *testing.T) {
-	got, note := runDraftScript(t, fakeTranscriptScript, []string{"shown"}, core.DraftRestore, []byte("keep an eye on the site\r\t"), "")
+	got, note := runDraftScript(t, "codex", fakeTranscriptScript, []string{"shown"}, core.DraftRestore, []byte("keep an eye on the site\r\t"), "")
 	if want := "SUBMIT:keep an eye on the site\nDRAFT:\n"; got != want || !strings.Contains(note, "could not read the existing input safely") {
 		t.Fatalf("got %q with note %q, want %q and a refusal", got, note, want)
 	}

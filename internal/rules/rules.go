@@ -260,6 +260,12 @@ type Harness struct {
 	// keep redrawing (their output stream holds the message only in pieces).
 	// Lines already shown when the user last sent a prompt don't count.
 	ScreenDetection bool `json:"screen_detection"`
+	// CursorAtInput: the agent shows the terminal's cursor in its input box,
+	// where typing goes, and nowhere else while the box has the keyboard. The
+	// wrapper may then tell a sent message in the transcript from the input
+	// box by where the cursor is. Leave it off for an agent that draws its own
+	// caret and parks the cursor.
+	CursorAtInput bool `json:"cursor_at_input"`
 	// HookRequiresCLI: other programs read this agent's hook file too (the
 	// Cursor editor reads ~/.cursor/hooks.json): its hooks count only when
 	// the agent's command-line program runs them, and install adds them only

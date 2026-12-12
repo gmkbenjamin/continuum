@@ -319,3 +319,17 @@ func TestTokenSafetyRuleGuards(t *testing.T) {
 		t.Errorf("terminal path ~/projects/billing falsely flagged NeverResume")
 	}
 }
+
+// Where the cursor is tells a sent message from the input box only for agents
+// seen to keep it in the box.
+func TestCursorAtInputIsPerAgent(t *testing.T) {
+	r, err := Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, h := range r.Harnesses {
+		if want := name == "claude" || name == "codex"; h.CursorAtInput != want {
+			t.Errorf("%s: cursor_at_input = %t, want %t", name, h.CursorAtInput, want)
+		}
+	}
+}
