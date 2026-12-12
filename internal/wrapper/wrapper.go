@@ -172,24 +172,6 @@ func Run(o Options) (int, error) {
 			restore = func() { _ = term.Restore(fd, st) }
 			defer func() { restore() }()
 		}
-		stopResize := watchResize(o.Stdout, child)
-		defer stopResize()
-		child.OnStop(func() {
-			// The agent suspended itself (Ctrl+Z): let its last output reach
-			// the screen, give the terminal back, and stop like a job.
-			time.Sleep(80 * time.Millisecond)
-			if restore != nil {
-				restore()
-			}
-			suspendSelf()
-			// Continued (fg): take the terminal again, at its current size.
-			if st, err := term.MakeRaw(fd); err == nil {
-				restore = func() { _ = term.Restore(fd, st) }
-			}
-			if c, r, err := term.GetSize(int(o.Stdout.Fd())); err == nil {
-				_ = child.Resize(c, r)
-			}
-		})
 	}
 
 	var (
@@ -248,6 +230,36 @@ func Run(o Options) (int, error) {
 			bp = screen.BracketedPaste()
 		})
 		return text, found, bp
+	}
+	// The agent redraws as soon as its terminal changes size. The model has
+	// to be that size already: a redraw for a larger terminal otherwise wraps
+	// and scrolls in the model, and since agents repaint only what changed
+	// afterwards, the model keeps showing something the screen does not.
+	resize := func(c, rr int) {
+		mu.Lock()
+		guard(func() { screen.Resize(c, rr) })
+		mu.Unlock()
+		_ = child.Resize(c, rr)
+	}
+	if interactive {
+		fd := int(o.Stdin.Fd())
+		defer watchResize(o.Stdout, resize)()
+		child.OnStop(func() {
+			// The agent suspended itself (Ctrl+Z): let its last output reach
+			// the screen, give the terminal back, and stop like a job.
+			time.Sleep(80 * time.Millisecond)
+			if restore != nil {
+				restore()
+			}
+			suspendSelf()
+			// Continued (fg): take the terminal again, at its current size.
+			if st, err := term.MakeRaw(fd); err == nil {
+				restore = func() { _ = term.Restore(fd, st) }
+			}
+			if c, rr, err := term.GetSize(int(o.Stdout.Fd())); err == nil {
+				resize(c, rr)
+			}
+		})
 	}
 	markStale := func() { // mu held
 		reportedShown = map[string]bool{}
@@ -329,7 +341,6 @@ func Run(o Options) (int, error) {
 		reported := map[string]bool{} // signature -> reported in current turn
 		var seenGen uint64
 		stalled := false
-		lastCols, lastRows := cols, rows
 		tick := time.NewTicker(500 * time.Millisecond)
 		defer tick.Stop()
 		for {
@@ -358,6 +369,16 @@ func Run(o Options) (int, error) {
 					uncertain := draft.Uncertain() || len(draft.pending) != 0
 					incomplete := draft.inPaste || draft.reply != 0
 					screenDraft, foundPrompt, bracketedPaste := screenPromptDraft()
+					// The agent shows a sent message in its transcript behind the
+					// same marker as its input box. If the box itself is missing
+					// from the screen model, that message is what the model reads
+					// as the box. It is told apart by two things together: it is
+					// what the user last sent, and the agent's cursor, which stays
+					// where typing goes, is further down.
+					echo := false
+					if draft.sent != "" && compactDraft(screenDraft) == compactDraft(draft.sent) {
+						guard(func() { echo = screen.CursorBelowPrompt() })
+					}
 					cursor := draft.cursor
 					mu.Unlock()
 					if incomplete {
@@ -377,16 +398,20 @@ func Run(o Options) (int, error) {
 					if uncertain {
 						// A wrapped or multiline screen capture cannot establish
 						// the original line breaks or the editor's cursor offset.
-						if !foundPrompt || strings.ContainsRune(screenDraft, '\n') {
+						// Nor can a sent message in the transcript: what the input
+						// box holds is then unknown.
+						if !foundPrompt || echo || strings.ContainsRune(screenDraft, '\n') {
 							return "could not read the existing input safely; clear or submit it, then resume", false
 						}
 						saved = screenDraft
-					} else if saved == "" && hadInput && foundPrompt && screenDraft != "" {
+					} else if saved == "" && hadInput && foundPrompt && screenDraft != "" && !echo {
 						// The screen shows text in the input box after user input
 						// even though the keystroke buffer reset (e.g. Enter accepted
 						// a completion rather than submitting). Protect it as an
 						// uncertain draft, without flagging non-dim placeholders when
-						// the user has not typed.
+						// the user has not typed. A sent message in the transcript
+						// is not one: clearing it cannot work, and the resume would
+						// fail over an empty input box.
 						if strings.ContainsRune(screenDraft, '\n') {
 							return "could not read the existing input safely; clear or submit it, then resume", false
 						}
@@ -543,14 +568,6 @@ func Run(o Options) (int, error) {
 				os.Remove(claimed)
 				if attempted {
 					stalled = false
-				}
-			}
-			if interactive {
-				if c, rr, err := term.GetSize(int(o.Stdout.Fd())); err == nil && (c != lastCols || rr != lastRows) {
-					lastCols, lastRows = c, rr
-					mu.Lock()
-					guard(func() { screen.Resize(c, rr) })
-					mu.Unlock()
 				}
 			}
 			// Old copies of a stale message that scrolled away are forgotten

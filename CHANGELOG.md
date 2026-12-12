@@ -2,6 +2,11 @@
 
 All notable changes to Continuum. Versions follow [Semantic Versioning](https://semver.org).
 
+## [0.20.7] - 2026-12-12
+
+- Stop taking a message you already sent for an unsent draft. Agents show sent messages in the transcript behind the same marker as the input box, and the wrapper tried to clear that text, then gave up with "could not confirm that the existing input was cleared" over an empty input box. Text seen only on screen is no longer protected as a draft when it is what you last sent and the agent's cursor is further down, past other output. If keys that can change the input box were pressed since, the wrapper declines instead, so another route or a retry can deliver the resume.
+- Resize the wrapper's copy of the agent's screen together with the agent's terminal instead of up to half a second later, so a redraw after a resize is recorded at the right size.
+
 ## [0.20.6] - 2026-12-10
 
 - Stop repeated false "Limit back early" alerts after a usage limit has already reset. Answers in another session of the same account no longer move up a resume that is only waiting for its session to become reachable.

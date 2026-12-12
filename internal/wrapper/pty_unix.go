@@ -188,23 +188,26 @@ func Helper(argv []string) int {
 	}
 }
 
-func watchResize(out *os.File, child ptyProcess) func() {
+// watchResize calls resize with the size of out's terminal each time it changes.
+func watchResize(out *os.File, resize func(cols, rows int)) func() {
 	ch := make(chan os.Signal, 1)
 	signal.Notify(ch, syscall.SIGWINCH)
-	done := make(chan struct{})
+	done, stopped := make(chan struct{}), make(chan struct{})
 	go func() {
+		defer close(stopped)
 		for {
 			select {
 			case <-done:
 				return
 			case <-ch:
 				if c, r, err := term.GetSize(int(out.Fd())); err == nil {
-					_ = child.Resize(c, r)
+					resize(c, r)
 				}
 			}
 		}
 	}()
-	return func() { signal.Stop(ch); close(done) }
+	// Wait for a resize in progress: the caller closes the agent's terminal next.
+	return func() { signal.Stop(ch); close(done); <-stopped }
 }
 
 // stopped reports a stopped child. syscall.WaitStatus.Stopped is not used:

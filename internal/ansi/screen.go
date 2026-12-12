@@ -27,6 +27,7 @@ type Screen struct {
 	faint          bool   // SGR 2 (dim/faint) active
 	grayFG         bool   // muted gray foreground (SGR 90, 256-color gray, muted RGB gray)
 	bracketedPaste bool   // DECSET ?2004h active
+	cursorHidden   bool   // DECRST ?25l active
 	pending        []byte // an incomplete escape sequence or UTF-8 character
 }
 
@@ -456,6 +457,8 @@ func (s *Screen) csi(d []byte) (int, bool) {
 					s.altScreen(final == 'h', m == 1049)
 				} else if m == 2004 {
 					s.bracketedPaste = final == 'h'
+				} else if m == 25 {
+					s.cursorHidden = final == 'l'
 				}
 			}
 		}
@@ -681,6 +684,35 @@ func isMutedGray(r, g, b int) bool {
 // near the bottom of the screen (e.g. `> ...`, `❯ ...`, `› ...`). Dim or gray
 // placeholder hints are ignored so an empty prompt with hints returns "".
 func (s *Screen) PromptDraft() (text string, found bool) {
+	text, _, _, found = s.promptBox()
+	return text, found
+}
+
+// CursorBelowPrompt reports whether the program shows its cursor below the
+// prompt box PromptDraft reads, past a line of other output. An editor that
+// shows the terminal cursor keeps it where typing goes, so this suggests the
+// text PromptDraft found is not unsubmitted input: agents echo a sent message
+// in their transcript with the same marker as the input box, and that row is
+// the lowest one left when the box itself is missing from the screen model.
+// It is not proof: a program that draws its own caret can leave a visible
+// cursor parked under its footer.
+func (s *Screen) CursorBelowPrompt() bool {
+	_, bottom, textCol, found := s.promptBox()
+	if !found || s.cursorHidden {
+		return false
+	}
+	for y := bottom + 1; y < s.y && y < len(s.grid); y++ {
+		row := s.grid[y]
+		if rowHasText(row) && !isRuleRow(row) && !rowIndentedTo(row, textCol) {
+			return true
+		}
+	}
+	return false
+}
+
+// promptBox finds the lowest prompt box: its text, the last row that text is
+// on, and the column the text starts at.
+func (s *Screen) promptBox() (text string, bottom, textCol int, found bool) {
 	last := -1
 	for y := len(s.grid) - 1; y >= 0; y-- {
 		if rowHasText(s.grid[y]) {
@@ -689,10 +721,10 @@ func (s *Screen) PromptDraft() (text string, found bool) {
 		}
 	}
 	if last < 0 {
-		return "", false
+		return "", -1, -1, false
 	}
 	minRow := max(0, last-14)
-	promptRow, textCol := -1, -1
+	promptRow := -1
 	for y := last; y >= minRow; y-- {
 		if col, ok := promptTextStart(s.grid[y]); ok {
 			promptRow, textCol = y, col
@@ -700,11 +732,12 @@ func (s *Screen) PromptDraft() (text string, found bool) {
 		}
 	}
 	if promptRow < 0 {
-		return "", false
+		return "", -1, -1, false
 	}
+	bottom = promptRow
 	first, firstWrapped := rowNonDimText(s.grid[promptRow], s.dim[promptRow], textCol)
 	if first == "" {
-		return "", true
+		return "", bottom, textCol, true
 	}
 	var out strings.Builder
 	out.WriteString(first)
@@ -730,8 +763,9 @@ func (s *Screen) PromptDraft() (text string, found bool) {
 			out.WriteString(cont)
 		}
 		prevWrapped = wrapped
+		bottom = y
 	}
-	return out.String(), true
+	return out.String(), bottom, textCol, true
 }
 
 func rowHasText(row []rune) bool {

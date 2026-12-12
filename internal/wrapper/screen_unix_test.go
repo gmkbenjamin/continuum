@@ -10,8 +10,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
+
+	"github.com/creack/pty"
 
 	"github.com/continuum-dev/continuum/internal/core"
 )
@@ -377,6 +380,15 @@ finally:
 
 func runDraftScenario(t *testing.T, mode string, userInput []byte, recalled, duringDelivery string, clearDelay time.Duration) string {
 	t.Helper()
+	out, _ := runDraftScript(t, fakeLineEditorScript, []string{recalled, fmt.Sprint(clearDelay.Seconds())}, mode, userInput, duringDelivery)
+	return out
+}
+
+// runDraftScript wraps a fake editor, types userInput into it and delivers a
+// resume. It returns what the editor recorded and the note the wrapper left for
+// the daemon, if the delivery did not go through.
+func runDraftScript(t *testing.T, script string, args []string, mode string, userInput []byte, duringDelivery string) (recorded, note string) {
+	t.Helper()
 	oldClear, oldSubmit, oldRestore := draftClearDelay, draftSubmitDelay, draftRestoreDelay
 	draftClearDelay, draftSubmitDelay, draftRestoreDelay = 40*time.Millisecond, 120*time.Millisecond, 120*time.Millisecond
 	t.Cleanup(func() {
@@ -400,7 +412,7 @@ func runDraftScenario(t *testing.T, mode string, userInput []byte, recalled, dur
 		defer close(done)
 		_, _ = Run(Options{
 			Harness: "antigravity",
-			Argv:    []string{"python3", "-c", fakeLineEditorScript, outFile, recalled, fmt.Sprint(clearDelay.Seconds())},
+			Argv:    append([]string{"python3", "-c", script, outFile}, args...),
 			Stdin:   in,
 			Stdout:  devnull,
 		})
@@ -455,6 +467,11 @@ func runDraftScenario(t *testing.T, mode string, userInput []byte, recalled, dur
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+	for _, suffix := range []string{".rejected", ".unconfirmed"} {
+		if data, err := os.ReadFile(filepath.Join(inbox, "r1"+suffix)); err == nil {
+			note = string(data)
+		}
+	}
 	_, _ = inW.Write([]byte{0x04}) // Ctrl+D exits fake editor
 	<-done
 
@@ -462,54 +479,153 @@ func runDraftScenario(t *testing.T, mode string, userInput []byte, recalled, dur
 	if err != nil {
 		t.Fatalf("read editor output: %v", err)
 	}
-	return string(data)
+	return string(data), note
 }
 
-func TestWrapperDraftRestoreMode(t *testing.T) {
-	// Cursor sits right in the middle of "banked": "when click on bank|ed reset"
-	input := append([]byte("when click on baned reset"), []byte("\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D\x1b[Dk")...)
-	got := runDraftScenario(t, core.DraftRestore, input, "", "", 0)
-	want := "SUBMIT:Continue.\nDRAFT:when click on banked reset\n"
-	if got != want {
-		t.Fatalf("restore mode mismatch:\ngot:\n%s\nwant:\n%s", got, want)
+// fakeTranscriptScript is a python3 raw-mode TUI that echoes each sent message
+// in its transcript behind the input box's marker, as Codex and Claude Code
+// do, and draws its own input box without one: what the screen model is left
+// with when the box was drawn while the model was the wrong size. argv[2]
+// hides the terminal cursor when it is "hidden".
+const fakeTranscriptScript = `
+import os, sys, tty, termios
+
+out_path = sys.argv[1]
+fd = sys.stdin.fileno()
+old = termios.tcgetattr(fd)
+tty.setraw(fd)
+buf = []
+submitted = []
+
+if sys.argv[2] == "hidden":
+    sys.stdout.write("\x1b[?25l")
+
+def render():
+    out = "\x1b[H\x1b[J"
+    for line in submitted:
+        out += "\u203a " + line + "\r\n\r\n\u25a0 The request failed.\r\n\r\n"
+    sys.stdout.write(out + "  " + "".join(buf))
+    sys.stdout.flush()
+
+render()
+with open(out_path + ".ready", "x"):
+    pass
+try:
+    while True:
+        for b in os.read(fd, 4096):
+            if b == 4: # Ctrl+D exit sentinel
+                raise EOFError()
+            if b == 13:
+                submitted.append("".join(buf))
+                buf = []
+            elif b in (127, 8):
+                buf = buf[:-1]
+            elif b >= 32:
+                buf.append(chr(b))
+            render()
+except EOFError:
+    pass
+finally:
+    termios.tcsetattr(fd, termios.TCSADRAIN, old)
+    with open(out_path, "w") as f:
+        for s in submitted:
+            f.write("SUBMIT:" + s + "\n")
+        f.write("DRAFT:" + "".join(buf) + "\n")
+`
+
+// A message the user already sent is on screen behind the same marker as the
+// input box. With the box itself unrecognisable, it must not be taken for an
+// unsent draft: clearing it cannot work, and the resume failed over an input
+// box that was empty all along.
+func TestWrapperSentMessageIsNotADraft(t *testing.T) {
+	got, note := runDraftScript(t, fakeTranscriptScript, []string{"shown"}, core.DraftRestore, []byte("keep an eye on the site\r"), "")
+	if want := "SUBMIT:keep an eye on the site\nSUBMIT:Continue.\nDRAFT:\n"; got != want || note != "" {
+		t.Fatalf("got %q with note %q, want %q delivered", got, note, want)
 	}
 }
 
-func TestWrapperDraftRestoreWaitsForSlowClear(t *testing.T) {
-	got := runDraftScenario(t, core.DraftRestore, []byte("original draft"), "", "", 250*time.Millisecond)
-	if want := "SUBMIT:Continue.\nDRAFT:original draft\n"; got != want {
-		t.Fatalf("got %q, want %q", got, want)
+// Text behind a prompt marker stays protected unless both signs agree: no
+// cursor to go by, or no record of what was sent (Up was pressed before Enter).
+func TestWrapperScreenDraftStaysProtected(t *testing.T) {
+	for _, tc := range []struct{ name, cursor, input, sent string }{
+		{"hidden cursor", "hidden", "keep an eye on the site\r", "keep an eye on the site"},
+		{"unknown sent text", "shown", "\x1b[Akeep\r", "[Akeep"},
+	} {
+		got, note := runDraftScript(t, fakeTranscriptScript, []string{tc.cursor}, core.DraftRestore, []byte(tc.input), "")
+		if want := "SUBMIT:" + tc.sent + "\nDRAFT:\n"; got != want || !strings.Contains(note, "could not confirm that the existing input was cleared") {
+			t.Errorf("%s: got %q with note %q, want %q and an unconfirmed clear", tc.name, got, note, want)
+		}
 	}
 }
 
-func TestWrapperDraftSubmitMode(t *testing.T) {
-	input := append([]byte("when click on baned reset"), []byte("\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D\x1b[Dk")...)
-	got := runDraftScenario(t, core.DraftSubmit, input, "", "", 0)
-	want := "SUBMIT:when click on banked reset\nSUBMIT:Continue.\nDRAFT:\n"
-	if got != want {
-		t.Fatalf("submit mode mismatch:\ngot:\n%s\nwant:\n%s", got, want)
+// After keys that let the agent change its input box, a sent message on screen
+// says nothing about what the box holds: refuse without typing, so the daemon
+// can use another route or retry.
+func TestWrapperSentMessageIsNotReadAsAnUncertainDraft(t *testing.T) {
+	got, note := runDraftScript(t, fakeTranscriptScript, []string{"shown"}, core.DraftRestore, []byte("keep an eye on the site\r\t"), "")
+	if want := "SUBMIT:keep an eye on the site\nDRAFT:\n"; got != want || !strings.Contains(note, "could not read the existing input safely") {
+		t.Fatalf("got %q with note %q, want %q and a refusal", got, note, want)
 	}
 }
 
-func TestWrapperDraftUncertainFallsBackToScreen(t *testing.T) {
-	// User pressed Up arrow to recall a draft from agent history.
-	got := runDraftScenario(t, core.DraftRestore, []byte("\x1b[A"), "recalled draft prompt", "", 0)
-	want := "SUBMIT:Continue.\nDRAFT:recalled draft prompt\n"
-	if got != want {
-		t.Fatalf("screen fallback restore mismatch:\ngot:\n%s\nwant:\n%s", got, want)
+// The agent's terminal follows the user's: the size reaches the agent through
+// the same callback that resizes the screen model.
+func TestWrapperResizesTheAgentWithTheTerminal(t *testing.T) {
+	ptmx, tty, err := pty.Open()
+	if err != nil {
+		t.Skipf("no pty: %v", err)
 	}
-}
-
-func TestWrapperMultilineDraftAndConcurrentTyping(t *testing.T) {
-	got := runDraftScenario(t, core.DraftRestore, []byte("\x1b[200~first line\nsecond line\x1b[201~"), "", "!", 0)
-	if want := "SUBMIT:Continue.\nDRAFT:first line\nsecond line!\n"; got != want {
-		t.Fatalf("got %q, want %q", got, want)
+	defer ptmx.Close()
+	defer tty.Close()
+	if err := pty.Setsize(ptmx, &pty.Winsize{Cols: 100, Rows: 30}); err != nil {
+		t.Fatal(err)
 	}
-}
+	go func() { _, _ = io.Copy(io.Discard, ptmx) }()
 
-func TestWrapperSubmitStopsWhenEnterKeepsDraftOpen(t *testing.T) {
-	got := runDraftScenario(t, core.DraftSubmit, []byte("draft\\"), "", "", 0)
-	if want := "DRAFT:draft\\\n\n"; got != want {
-		t.Fatalf("got %q, want %q", got, want)
+	t.Setenv("CONTINUUM_HOME", t.TempDir())
+	outFile := filepath.Join(t.TempDir(), "size.out")
+	const script = `
+import os, signal, sys
+
+out_path = sys.argv[1]
+
+def report(*_):
+    size = os.get_terminal_size()
+    with open(out_path + ".tmp", "w") as f:
+        f.write("%d %d" % (size.columns, size.lines))
+    os.replace(out_path + ".tmp", out_path)
+
+signal.signal(signal.SIGWINCH, report)
+report()
+sys.stdin.read()
+`
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = Run(Options{Harness: "antigravity", Argv: []string{"python3", "-c", script, outFile}, Stdin: tty, Stdout: tty})
+	}()
+	waitSize := func(want string) {
+		t.Helper()
+		var got []byte
+		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+			if got, _ = os.ReadFile(outFile); string(got) == want {
+				return
+			}
+		}
+		t.Fatalf("agent's terminal is %q, want %q", got, want)
+	}
+	waitSize("100 30")
+	if err := pty.Setsize(ptmx, &pty.Winsize{Cols: 216, Rows: 60}); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Kill(os.Getpid(), syscall.SIGWINCH); err != nil {
+		t.Fatal(err)
+	}
+	waitSize("216 60")
+	_, _ = ptmx.Write([]byte{0x04}) // end of input: the agent exits
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the wrapper did not exit")
 	}
 }

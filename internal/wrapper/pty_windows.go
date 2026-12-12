@@ -216,10 +216,12 @@ func (c *conPTY) Close() error {
 	return nil
 }
 
-// Windows has no SIGWINCH: poll the console size.
-func watchResize(out *os.File, child ptyProcess) func() {
-	done := make(chan struct{})
+// watchResize calls resize with the size of out's console each time it
+// changes. Windows has no SIGWINCH: poll the console size.
+func watchResize(out *os.File, resize func(cols, rows int)) func() {
+	done, stopped := make(chan struct{}), make(chan struct{})
 	go func() {
+		defer close(stopped)
 		lc, lr := 0, 0
 		t := time.NewTicker(500 * time.Millisecond)
 		defer t.Stop()
@@ -231,12 +233,13 @@ func watchResize(out *os.File, child ptyProcess) func() {
 				c, r, err := term.GetSize(int(out.Fd()))
 				if err == nil && (c != lc || r != lr) {
 					lc, lr = c, r
-					_ = child.Resize(c, r)
+					resize(c, r)
 				}
 			}
 		}
 	}()
-	return func() { close(done) }
+	// Wait for a resize in progress: the caller closes the console next.
+	return func() { close(done); <-stopped }
 }
 
 func (c *conPTY) OnStop(func()) {}

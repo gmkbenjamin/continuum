@@ -26,6 +26,9 @@ type draftBuffer struct {
 	pasteCR   bool
 	userInput bool
 	hadInput  bool // true if user typed since the last resume delivery
+	// sent is what the last Enter submitted, "" when the buffer could not
+	// say. The agent goes on showing it in its transcript.
+	sent string
 }
 
 var (
@@ -198,6 +201,10 @@ func (d *draftBuffer) enter() bool {
 		// Some editors interpret Backslash+Enter as a newline.
 		d.uncertain = true
 		return false
+	}
+	d.sent = ""
+	if !d.uncertain {
+		d.sent = string(d.runes)
 	}
 	d.Reset()
 	return true

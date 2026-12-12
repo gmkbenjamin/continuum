@@ -142,3 +142,20 @@ func TestDraftBufferMultilineEnterAndSplitCRLF(t *testing.T) {
 		t.Fatalf("Kitty Enter did not submit: %+v", d)
 	}
 }
+
+func TestDraftBufferRemembersWhatWasSent(t *testing.T) {
+	for _, tc := range []struct{ name, input, want string }{
+		{"typed", "fix teh\x7f\x7fhe bug\r", "fix the bug"},
+		{"kitty enter", "hello\x1b[13u", "hello"},
+		{"latest wins", "one\rtwo\r", "two"},
+		{"recalled from history", "\x1b[A\r", ""},
+		{"completed with tab", "@fi\t\r", ""},
+		{"not sent yet", "one\rtwo", "one"},
+	} {
+		var d draftBuffer
+		d.Feed([]byte(tc.input))
+		if d.sent != tc.want {
+			t.Errorf("%s: sent = %q, want %q", tc.name, d.sent, tc.want)
+		}
+	}
+}
