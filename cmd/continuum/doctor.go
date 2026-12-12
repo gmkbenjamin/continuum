@@ -78,7 +78,7 @@ func cmdDoctor() int {
 		}
 	}
 	if cfg.Debug() {
-		ok("debug logging on: %s, %s", tildePath(p.Log), tildePath(filepath.Join(p.Home, "hooks.log")))
+		ok("debug logging on (`continuum debug off` turns it off): %s, wrapper.log, hooks.log", tildePath(p.Log))
 	}
 
 	fmt.Println("\nRecognition self-test")

@@ -2,6 +2,14 @@
 
 All notable changes to Continuum. Versions follow [Semantic Versioning](https://semver.org).
 
+## [0.21.0] - 2026-12-12
+
+- Add `continuum history`, the record of what Continuum did for reading: each limit a session hit and when its resume was planned, how each resume was delivered, limits that came back early, and everything skipped, retried, given up on or waiting for you, with the reason. Events are grouped by day. Name a session, a folder or `this` to follow one session; `--since`, `--agent`, `-n` and `--all` narrow or widen it; `--json` prints the stored records. Repeated reports of the same limit are shown once, and two sessions whose ids start alike are told apart. History now records each session's folder and the reason a resume stopped.
+- Add `continuum debug on` and `off`. The running daemon, sessions that are already open and hooks follow the setting within seconds, so debug logging no longer needs `config.json` edited and the daemon restarted. `continuum debug` shows the state and lists every log with what it is for. `log_level` is read in any spelling the logger accepts (`DEBUG`, `verbose`).
+- Add `wrapper.log`. The wrapper that types into a terminal now records each resume request and what happened to it: typed, declined with the reason, or sent but unconfirmed. With debug logging on it also records the limits it saw on screen, when the agent started and exited, and what each decision was based on, as sizes and flags; it never quotes the screen or what you typed. `continuum logs --wrapper` shows it.
+- Add `continuum logs --grep TEXT` to show only lines that mention a session, a folder or a level.
+- Include `wrapper.log` and `daemon.stderr.log` in `continuum diagnose`.
+
 ## [0.20.7] - 2026-12-12
 
 - Stop taking a message that was already sent for an unsent draft. Agents show sent messages in the transcript behind the same marker as the input box, and the wrapper tried to clear that text, then gave up with "could not confirm that the existing input was cleared" over an empty input box. In Claude Code and Codex, which keep the terminal's cursor in their input box, text on screen that is the last message sent, by you or by Continuum, is no longer read as the input box when the cursor is further down, past other output. Other agents can be opted in with `cursor_at_input` in the rules. With nothing typed since, the resume is delivered. If you have typed, or pressed keys that can change the input box, the wrapper declines without touching anything, so another route or a retry can deliver it.

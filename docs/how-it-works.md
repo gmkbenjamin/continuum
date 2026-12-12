@@ -275,7 +275,8 @@ that came due while asleep run as soon as the computer wakes.
   detects a new quota window, the retry count starts over. It schedules resets up to
   `max_wait_hours` away (default 8 days).
 - **Dry runs.** `"dry_run": true` logs what would happen without typing or running
-  anything. Everything is recorded in `~/.continuum/history.jsonl`.
+  anything. Everything is recorded in `~/.continuum/history.jsonl`; `continuum history`
+  shows it in plain words.
 - **Hooks can't break an agent.** They take about 4 ms, print nothing, and always exit
   0, even on malformed input.
 
@@ -360,15 +361,36 @@ any other agent.
 
 ```sh
 continuum doctor                   # checks everything and says what to fix
-continuum watch --debug            # run in this terminal and show every decision
+continuum history                  # what happened, in plain words: limits, resumes, problems
+continuum history api-server       # one session's or folder's story
+continuum debug on                 # log why, not only what (`off` to stop)
 continuum logs -f                  # follow the background daemon's log
+continuum logs --wrapper           # what was typed into each terminal, or why not
 continuum diagnose -o report.md    # a report for a bug report, personal details removed
 ```
 
-For detailed logs from the background daemon, add `"log_level": "debug"` to
-`~/.continuum/config.json`. The daemon then records why it did each thing: every event,
-every check, and every delivery route tried. Hooks also log one line per call to
-`~/.continuum/hooks.log`. `daemon.log` rotates at 5 MB and `hooks.log` at 2 MB.
+There are two records, for two readers:
+
+- **History is for people.** `continuum history` lists each limit a session hit, when
+  its resume was planned, how it was delivered, and anything skipped, retried, given up
+  on or waiting for you, with the reason. Name a session or folder to follow one
+  session, or add `--since yesterday`.
+- **Logs are for troubleshooting.** `daemon.log` records what the daemon did. After
+  `continuum debug on` it also records why: every event, every check, and every delivery
+  route tried. `wrapper.log` has one line for each resume typed into a terminal, or
+  declined, with the reason; with debug on, also the limits each wrapper saw and what
+  each decision was based on (whether text was typed, whether the input box was found,
+  never the text itself). Hooks log one line per call to `hooks.log` while debug is on.
+  With debug on, `daemon.log` quotes the screen lines its decisions rest on, so read a
+  report before sharing it.
+
+`continuum debug on` applies within seconds to the running daemon, to sessions that are
+already open and to hooks; nothing needs restarting, and `continuum debug` shows the
+state and where each log is. `daemon.log` rotates at 5 MB, the others at 2 MB.
+`continuum watch --debug` shows the same decisions live in a terminal.
+
+To report a problem: `continuum debug on`, let it happen again, then
+`continuum diagnose -o report.md`. The report ends with the last lines of each log.
 
 ## Staying compatible with agent updates
 

@@ -158,10 +158,13 @@ func Run(o Options) (int, error) {
 			cols, rows = c, rr
 		}
 	}
+	wlog := newWrapLog(p, id, harness)
 	child, err := start(o.Argv, env, cols, rows)
 	if err != nil {
+		wlog.infof("could not start %s: %v", filepath.Base(o.Argv[0]), err)
 		return 127, fmt.Errorf("start %s: %w", strings.Join(o.Argv, " "), err)
 	}
+	wlog.debugf("started %s in %s (pid %d, %dx%d, screen detection %v)", filepath.Base(o.Argv[0]), filepath.Base(cwd), os.Getpid(), cols, rows, h.ScreenDetection)
 	defer child.Close()
 	defer forwardSignals(child)()
 
@@ -355,6 +358,9 @@ func Run(o Options) (int, error) {
 				if err := os.Rename(req.path, claimed); err != nil {
 					continue // the daemon withdrew the request
 				}
+				// What the decision was based on, for wrapper.log (sizes
+				// and flags only, never the text).
+				basis := ""
 				// Keep stdin writes and the draft model in the same order.
 				// Keystrokes arriving during delivery reach the restored input.
 				note, attempted := func() (note string, attempted bool) {
@@ -387,6 +393,8 @@ func Run(o Options) (int, error) {
 					}
 					cursor := draft.cursor
 					mu.Unlock()
+					basis = fmt.Sprintf("typed draft %d chars (typed since the last send: %v, uncertain: %v, mid-paste: %v); input box on screen: %v, showing %d chars; bracketed paste: %v; draft handling: %s",
+						len([]rune(saved)), hadInput, uncertain, incomplete, foundPrompt, len([]rune(screenDraft)), bracketedPaste, core.NormalizeDraftHandling(req.DraftMode))
 					if incomplete {
 						return "a paste or terminal response is still in progress", false
 					}
@@ -576,6 +584,17 @@ func Run(o Options) (int, error) {
 					}
 					_ = os.WriteFile(filepath.Join(inbox, req.ID+suffix), []byte(note), 0o600)
 				}
+				switch {
+				case note == "":
+					wlog.infof("resume %s: typed the resume message (%d chars)", req.ID, len([]rune(req.Text)))
+				case attempted:
+					wlog.infof("resume %s: keys were sent but the result is unconfirmed: %s", req.ID, logNote(note))
+				default:
+					wlog.infof("resume %s: declined, nothing typed: %s", req.ID, logNote(note))
+				}
+				if basis != "" {
+					wlog.debugf("resume %s: based on: %s", req.ID, basis)
+				}
 				os.Remove(claimed)
 				if attempted {
 					stalled = false
@@ -644,6 +663,7 @@ func Run(o Options) (int, error) {
 						Harness: harness, Kind: core.KindActivity, At: time.Now(), Source: "wrapper",
 						Location: &core.Location{Kind: "wrapper", Target: id}, Cwd: cwd,
 					})
+					wlog.debugf("new output after the stall: reported the session as active again")
 				}
 				continue
 			}
@@ -681,6 +701,22 @@ func Run(o Options) (int, error) {
 				}
 			}
 			_ = core.SpoolEvent(p, ev)
+			if wlog.debugOn() {
+				from := "its output"
+				if fromScreen {
+					from = "the rendered screen"
+				}
+				reset := "no reset time read"
+				if !ev.ResetAt.IsZero() {
+					reset = "reset " + ev.ResetAt.Format("Mon 15:04")
+				}
+				// Only the words the rule matched, never the line around them.
+				matched := "its wording is not kept"
+				if m.Hit != "" {
+					matched = "matched " + logQuote(m.Hit)
+				}
+				wlog.debugf("saw %s in %s: %s (%s); reported", strings.ReplaceAll(ev.Kind, "_", " "), from, matched, reset)
+			}
 		}
 	}()
 
@@ -692,6 +728,7 @@ func Run(o Options) (int, error) {
 	}
 	close(stop)
 	wg.Wait()
+	wlog.debugf("%s exited with code %d after %s", filepath.Base(o.Argv[0]), code, time.Since(started).Round(time.Second))
 	_ = core.SpoolEvent(p, core.Event{
 		Harness:  harness,
 		Kind:     core.KindWrapperExit,

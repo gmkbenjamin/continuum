@@ -79,3 +79,44 @@ func TestFileConcurrentWriteAndClose(t *testing.T) {
 		t.Fatalf("write after Close() = %v, want os.ErrClosed", err)
 	}
 }
+
+func TestSetLevelAppliesWhileRunning(t *testing.T) {
+	var file bytes.Buffer
+	lg := New(Sink{W: &file, Level: Info})
+	lg.Debugf("hidden")
+	if lg.Enabled(Debug) || !lg.SetLevel(Debug) || lg.SetLevel(Debug) || !lg.Enabled(Debug) {
+		t.Fatal("SetLevel should change the level once")
+	}
+	lg.Debugf("shown")
+	lg.SetLevel(Info)
+	lg.Debugf("hidden again")
+	if got := file.String(); strings.Contains(got, "hidden") || !strings.Contains(got, "DEBUG shown") {
+		t.Fatalf("log:\n%s", got)
+	}
+	var none *Logger
+	if none.SetLevel(Debug) {
+		t.Fatal("nil logger changed")
+	}
+}
+
+func TestAppendLineRotatesAndStaysOneLine(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "wrapper.log")
+	for i := 0; i < 8; i++ {
+		AppendLine(path, 200, Info, "resume r1: declined:\na menu is open")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path + ".1"); err != nil {
+		t.Fatalf("no rotation: %v", err)
+	}
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		if !strings.HasSuffix(line, " INFO  resume r1: declined: a menu is open") {
+			t.Fatalf("line: %q", line)
+		}
+	}
+	if len(data) > 400 {
+		t.Fatalf("log grew to %d bytes", len(data))
+	}
+}

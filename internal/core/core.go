@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-var Version = "0.20.7"
+var Version = "0.21.0"
 
 // Location says where an agent is running so input can be delivered to it
 // without focusing any window.
@@ -323,8 +323,22 @@ func (c Config) Debug() bool {
 	if v := os.Getenv("CONTINUUM_DEBUG"); v != "" && v != "0" && v != "false" {
 		return true
 	}
-	return c.LogLevel == "debug" || os.Getenv("CONTINUUM_LOG_LEVEL") == "debug"
+	return debugLevel(c.LogLevel) || debugLevel(os.Getenv("CONTINUUM_LOG_LEVEL"))
 }
+
+// debugLevel reports whether a log_level value means debug, in any of the
+// spellings the logger accepts.
+func debugLevel(s string) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "debug", "trace", "verbose":
+		return true
+	}
+	return false
+}
+
+// DebugConfigured reports whether config.json itself asks for debug logging
+// (as `continuum debug on` sets it), whatever the environment says.
+func (c Config) DebugConfigured() bool { return debugLevel(c.LogLevel) }
 
 func LoadConfig(path string) (Config, error) {
 	var c Config

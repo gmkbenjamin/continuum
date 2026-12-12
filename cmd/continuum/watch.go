@@ -25,6 +25,7 @@ import (
 	"github.com/continuum-dev/continuum/internal/rules"
 	"github.com/continuum-dev/continuum/internal/scope"
 	"github.com/continuum-dev/continuum/internal/store"
+	"github.com/continuum-dev/continuum/internal/wrapper"
 	"golang.org/x/term"
 )
 
@@ -57,8 +58,8 @@ func runDaemon(o daemonOptions) error {
 	exportAgentHomes(cfg)
 	_ = os.WriteFile(p.BinRecord, []byte(self()), 0o600)
 
-	level := logx.LevelFromEnv(logx.ParseLevel(cfg.LogLevel))
-	if o.Debug || cfg.Debug() {
+	level := daemon.LogLevel(cfg)
+	if o.Debug {
 		level = logx.Debug
 	}
 	var sinks []logx.Sink
@@ -82,6 +83,9 @@ func runDaemon(o daemonOptions) error {
 	}
 	defer os.Remove(p.PID)
 	d.Log = logger
+	// `continuum debug on|off` applies while the daemon runs, unless this
+	// run asked for debug itself.
+	d.LogLevelFollowsConfig = !o.Debug
 	d.Compat = daemon.LoadCompat(p)
 	d.PublishSnapshot = true
 	if o.Once {
@@ -192,21 +196,36 @@ func cmdLogs(args []string) error {
 	follow := fs.Bool("f", false, "Keep printing new lines as they are written (Ctrl+C to stop).")
 	n := fs.Int("n", 40, "How many of the last `LINES` to show.")
 	hooksLog := fs.Bool("hooks", false, "Show hooks.log (one line per agent hook call, written when debug logging is on) instead of daemon.log.")
+	wrapperLog := fs.Bool("wrapper", false, "Show wrapper.log (each resume typed into a terminal by `continuum run`; with debug logging on, also the limits it saw and what each decision was based on) instead of daemon.log.")
+	grep := fs.String("grep", "", "Only lines containing `TEXT`, ignoring case: a session's short id, a folder, \"warn\".")
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
+	if *hooksLog && *wrapperLog {
+		return errors.New("choose one of --hooks and --wrapper")
+	}
 	p := core.GetPaths()
 	path := p.Log
-	if *hooksLog {
-		path = p.Home + "/hooks.log"
+	switch {
+	case *hooksLog:
+		path = filepath.Join(p.Home, "hooks.log")
+	case *wrapperLog:
+		path = filepath.Join(p.Home, wrapper.LogName)
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return fmt.Errorf("no log yet at %s", tildePath(path))
+		hint := ""
+		if *hooksLog {
+			hint = " (it is written while debug logging is on: `continuum debug on`)"
+		}
+		return fmt.Errorf("no log yet at %s%s", tildePath(path), hint)
 	}
 	defer f.Close()
-	lines := tailLines(f, *n)
-	for _, l := range lines {
+	want := strings.ToLower(*grep)
+	match := func(line string) bool {
+		return want == "" || strings.Contains(strings.ToLower(line), want)
+	}
+	for _, l := range tailLines(f, *n, match) {
 		fmt.Println(l)
 	}
 	if !*follow {
@@ -217,7 +236,9 @@ func cmdLogs(args []string) error {
 	for {
 		line, err := r.ReadString('\n')
 		if err == nil {
-			fmt.Print(line)
+			if match(line) {
+				fmt.Print(line)
+			}
 			off += int64(len(line))
 			continue
 		}
@@ -233,11 +254,15 @@ func cmdLogs(args []string) error {
 	}
 }
 
-func tailLines(r io.Reader, n int) []string {
+// tailLines returns the last n lines that match (nil: every line).
+func tailLines(r io.Reader, n int, match func(string) bool) []string {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
 	var ring []string
 	for sc.Scan() {
+		if match != nil && !match(sc.Text()) {
+			continue
+		}
 		ring = append(ring, sc.Text())
 		if len(ring) > n {
 			ring = ring[1:]

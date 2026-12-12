@@ -565,7 +565,7 @@ var ownFiles = []string{
 	"install.json", "compat.json",
 	"jobs.json", "sessions.json", "offsets.json", "history.jsonl", "history.jsonl.1",
 	"daemon.log", "daemon.log.1", "daemon.stderr.log", "daemon.lock", "daemon.pid",
-	"hooks.log", "hooks.log.1", "stopped",
+	"hooks.log", "hooks.log.1", "wrapper.log", "wrapper.log.1", "stopped",
 }
 
 // purgeHome deletes Continuum's files in dir, then dir if it is empty.

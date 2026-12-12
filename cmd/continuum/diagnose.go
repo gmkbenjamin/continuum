@@ -26,6 +26,7 @@ import (
 	"github.com/continuum-dev/continuum/internal/scope"
 	"github.com/continuum-dev/continuum/internal/service"
 	"github.com/continuum-dev/continuum/internal/store"
+	"github.com/continuum-dev/continuum/internal/wrapper"
 )
 
 var longID = regexp.MustCompile(`\b([0-9a-fA-F]{8})(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\b`)
@@ -112,7 +113,7 @@ func cmdDiagnose(args []string) error {
 	} else {
 		w("- config.json: none (defaults)")
 	}
-	w("- log level: %s", map[bool]string{true: "debug", false: "info"}[cfg.Debug()])
+	w("- log level: %s (`continuum debug on` logs every decision)", map[bool]string{true: "debug", false: "info"}[cfg.Debug()])
 	if sc, err := scope.Load(p); err == nil {
 		w("- scope: %s (%d chosen, %d excluded)", sc.Mode, len(sc.Chosen), len(sc.Excluded))
 	}
@@ -221,6 +222,9 @@ func cmdDiagnose(args []string) error {
 			continue
 		}
 		delete(e, "message")
+		if cwd, _ := e["cwd"].(string); cwd != "" {
+			e["cwd"] = filepath.Base(cwd) // the folder's name, as in daemon.log
+		}
 		js, _ := json.Marshal(e)
 		w("  %s", js)
 	}
@@ -231,17 +235,20 @@ func cmdDiagnose(args []string) error {
 		w("%s", l)
 	}
 	w("```")
-	if hl := lastLines(filepath.Join(p.Home, "hooks.log"), 50); len(hl) > 0 {
-		w("\n## hooks.log (last 50 lines)")
-		w("```")
-		for _, l := range hl {
-			w("%s", l)
+	for _, name := range []string{wrapper.LogName, "hooks.log", "daemon.stderr.log"} {
+		if tail := lastLines(filepath.Join(p.Home, name), 50); len(tail) > 0 {
+			w("\n## %s (last 50 lines)", name)
+			w("```")
+			for _, l := range tail {
+				w("%s", l)
+			}
+			w("```")
 		}
-		w("```")
 	}
 	w("\nPersonal paths are shortened to ~, your user name to <user>, and session ids to")
-	w("their first 8 characters; prompts and limit messages are left out. Please read it")
-	w("before sharing.")
+	w("their first 8 characters; your resume prompts are left out. The logs quote the limit")
+	w("and error messages agents showed and, with debug logging on, other lines from their")
+	w("screens. Please read it before sharing.")
 
 	if *out != "" {
 		if err := os.WriteFile(*out, []byte(b.String()), 0o600); err != nil {

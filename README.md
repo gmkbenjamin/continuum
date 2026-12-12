@@ -80,6 +80,7 @@ continuum resume-now <id>   # don't wait for the reset (`all`: every waiting ses
 continuum cancel <id>       # leave a session stalled
 continuum closed off        # track and resume open sessions only (`on` restores default)
 continuum dismiss closed    # remove closed sessions already shown in status
+continuum history           # what Continuum did, in plain words
 continuum doctor            # check everything
 ```
 
@@ -121,6 +122,35 @@ continuum message set --session this "Re-run the failing tests, then continue."
 Use `continuum update --with-skill` if you want to manage Continuum by asking
 your agent. Agents may include the skill description in their context. New
 installs skip it by default. To remove it, run `continuum update --no-skill`.
+
+## History and troubleshooting
+
+`continuum history` is the record for people: each limit, when its resume was planned,
+how it was delivered, and anything that was skipped or needs you, with the reason.
+
+```
+Today, Saturday 12 December
+  08:42  Codex · api-server · 01a25fc9  ⏸ hit its usage limit · resume planned for Thu 18:40, when it resets
+  15:00  Codex · api-server · 01a25fc9  ⏩ limit back early: Codex reports included usage is available again · resume moved up to 15:01 from Thu 18:40
+  15:01  Codex · api-server · 01a25fc9  ▶ resumed · typed into its terminal
+```
+
+```sh
+continuum history api-server        # one session or folder (`this` from an agent)
+continuum history --since yesterday
+```
+
+When something goes wrong, the logs say why:
+
+```sh
+continuum debug on                  # log every event, check and delivery route
+continuum logs -f                   # the daemon; `--wrapper` for what was typed in a terminal
+continuum diagnose -o report.md     # one report for a bug report, personal details removed
+continuum debug off
+```
+
+Debug logging applies within seconds, without restarting anything.
+[Troubleshooting](docs/how-it-works.md#troubleshooting)
 
 ## Supported agents
 

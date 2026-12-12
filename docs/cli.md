@@ -23,6 +23,7 @@ Set up:
   uninstall    Remove everything Continuum added
   doctor       Check agents, hooks, terminals and rules
   diagnose     Write a report for troubleshooting or a bug report
+  debug        Turn detailed logs on or off, and show where the logs are
   interactive  A menu for everything Continuum does
   status       Show the daemon, hooks, open sessions and pending resumes
   version      Print the version
@@ -30,6 +31,7 @@ Set up:
 Sessions and resumes:
   sessions     List sessions with their state, and which message each gets
   list         Show scheduled and recent resumes
+  history      What Continuum did, in plain words: limits, resumes, problems
   cancel       Cancel pending or parked resumes
   dismiss      Remove closed sessions from the status list
   resume-now   Resume now instead of waiting for the reset
@@ -73,7 +75,8 @@ Getting started:
   continuum doctor                check it
 
 Files live in ~/.continuum (set CONTINUUM_HOME to move them): config.json,
-scope.json, rules.json (overrides), history.jsonl, daemon.log.
+scope.json, rules.json (overrides), history.jsonl (continuum history),
+daemon.log (continuum logs; continuum debug lists every log).
 Documentation: README.md, and docs/ in the source repository.
 ```
 
@@ -259,12 +262,14 @@ Usage:
   terminal apps, update checks, recent resumes and the end of the logs.
 
   Personal details are removed: your home folder becomes ~, your user name
-  <user>, session ids their first 8 characters; custom prompts and limit
-  messages are left out. Read it before sharing.
+  <user>, session ids their first 8 characters; your resume prompts are left
+  out. The logs quote the limit and error messages agents showed and, with
+  debug logging on, other lines from their screens. Read it before sharing.
 
-  For more detail in the logs first, turn on debug logging
-  (`"log_level": "debug"` in config.json, or `continuum watch --debug`), reproduce
-  the problem, then run diagnose.
+  The report ends with the last lines of each log: daemon.log, wrapper.log,
+  hooks.log, and daemon.stderr.log if the daemon ever crashed. For more detail
+  in them first, run `continuum debug on`, let the problem happen again, then run
+  diagnose (and `continuum debug off`).
 
 Options:
   --lines LINES          How many of the last log LINES to include. (default
@@ -275,6 +280,44 @@ Options:
 Examples:
   continuum diagnose
   continuum diagnose -o continuum-report.md
+```
+
+## debug
+
+```text
+continuum debug - Turn detailed logs on or off, and show where the logs are
+
+Usage:
+  continuum debug [on|off]
+
+  Without an argument, says whether debug logging is on and lists Continuum's
+  logs with what each is for.
+
+    on    also log why, not only what: every event the daemon receives, every
+          check and delivery route it tries (daemon.log); the limits each
+          terminal's wrapper saw and what each resume decision was based on
+          (wrapper.log); one line per agent hook call (hooks.log)
+    off   back to the normal log: what Continuum did
+
+  The daemon, sessions that are already open and hooks follow the setting
+  within seconds; nothing needs restarting. It is "log_level" in config.json.
+  The logs rotate (daemon.log at 5 MB, the others at 2 MB), so leaving debug on
+  cannot fill the disk.
+
+  wrapper.log records decisions as sizes and flags, never the text on screen.
+  With debug on, daemon.log quotes the lines of an agent's screen its decisions
+  rest on: a limit or error message, sometimes the line in the input box. Read
+  a report before you share it.
+
+Options:
+  -h, --help             Show this help.
+
+Examples:
+  continuum debug
+  continuum debug on
+  continuum logs -f
+  continuum diagnose -o report.md
+  continuum debug off
 ```
 
 ## interactive
@@ -288,7 +331,7 @@ Usage:
 
   Opens a menu: status, sessions (choose, exclude, set a resume message,
   resume now, cancel), resume messages, scope, grace, watching live, doctor,
-  the log, and install, update or uninstall. Pick an item by its number or by
+  history, the log, and install, update or uninstall. Pick an item by its number or by
   the letter shown in brackets ([s]tatus, s[c]ope, ...). Running `continuum`
   with no arguments in a terminal opens it too.
 
@@ -412,6 +455,60 @@ Examples:
   continuum list --all --json
 ```
 
+## history
+
+```text
+continuum history - What Continuum did, in plain words: limits, resumes, problems
+
+Usage:
+  continuum history [options] [SESSION|FOLDER|this]
+
+  A timeline for reading: each limit a session hit and when its resume was
+  planned, each resume and how it was delivered, limits that came back early,
+  and everything that was skipped, retried, given up on or needs you, with the
+  reason. The latest 30 events are shown, oldest first, grouped by day.
+
+    ⏸  a session stalled; a resume is planned     ▶  resumed
+    ⏩  the limit came back before its reset       ↻  retrying
+    ✋  needs you (the reason follows)             ✕  gave up
+    …  waiting for the session to be reachable    ·  not resumed, cancelled
+                                                     or out of scope
+
+  Name a session (its id or the first 4+ characters), a folder, or `this` to
+  see one session's story. An agent reports the same limit many times; those
+  repeats are left out here, and a stop that is reported again within six
+  hours shows once.
+
+  This is the record for people. For troubleshooting, `continuum logs` shows what
+  the daemon did and why (see `continuum debug`). --json prints the stored records
+  (~/.continuum/history.jsonl, kept up to 5 MB plus one older file).
+
+Arguments:
+  SESSION    a session id or its first 4+ characters, optionally agent:ID
+  FOLDER     a folder name (api-server) or path (., ~/src/api-server)
+  this       the agent session running this command (for agents)
+
+Options:
+  --agent AGENT          Only this AGENT's sessions: claude, codex, ...
+  --all                  Show everything on record, not only the latest events.
+  --json                 Print the records as they are stored, one JSON object
+                         per line, repeats included (for scripts). The same
+                         options choose which.
+  -n EVENTS              Show the latest EVENTS only. Without it: the latest 30,
+                         or with --since everything since then. (default 30)
+  --since WHEN           Only events since WHEN: a time span (90m, 12h, 3d, 1w),
+                         today, yesterday, or a date (2026-12-01).
+  -h, --help             Show this help.
+
+Examples:
+  continuum history
+  continuum history --since yesterday
+  continuum history api-server
+  continuum history 4f2c1d9e -n 100
+  continuum history --agent codex --since 1w
+  continuum history --all --json
+```
+
 ## cancel
 
 ```text
@@ -421,8 +518,8 @@ Usage:
   continuum cancel ID [ID ...] | all
 
   Name one or more resumes to cancel, including ones marked needs_user.
-  Cancelled resumes remain in history (continuum list --all). The agent
-  conversation is kept. Use all to cancel every pending retry.
+  Cancelled resumes remain in `continuum list --all` and `continuum history`.
+  The agent conversation is kept. Use all to cancel every pending retry.
 
 Arguments:
   ID         a resume from `continuum list`, a session id, or its first 4+ characters (it must name one session)
@@ -889,22 +986,39 @@ Usage:
   (also: log)
 
   Prints the end of ~/.continuum/daemon.log. Levels: info (default) records what
-  Continuum did; debug (`"log_level": "debug"` in config.json, `watch --debug`,
-  `daemon --debug`, or CONTINUUM_DEBUG=1) also records why: every event, check and
-  delivery route. The log rotates to daemon.log.1 at 5 MB.
+  Continuum did; debug (`continuum debug on`, `watch --debug`, `daemon --debug`, or
+  CONTINUUM_DEBUG=1) also records why: every event, check and delivery route.
+  The log rotates to daemon.log.1 at 5 MB.
+
+  --wrapper shows wrapper.log instead: one line for each resume typed into a
+  terminal (or declined, with the reason), written by the `continuum run` wrapper
+  of that terminal and marked with the wrapper's id and agent. With debug
+  logging on it also records the limits each wrapper saw and what each resume
+  decision was based on. --hooks shows hooks.log: one line per agent hook
+  call, written while debug logging is on. Both rotate at 2 MB.
+
+  For a readable record of limits and resumes, use `continuum history`.
 
 Options:
   -f                     Keep printing new lines as they are written (Ctrl+C to
                          stop).
+  --grep TEXT            Only lines containing TEXT, ignoring case: a session's
+                         short id, a folder, "warn".
   --hooks                Show hooks.log (one line per agent hook call, written
                          when debug logging is on) instead of daemon.log.
   -n LINES               How many of the last LINES to show. (default 40)
+  --wrapper              Show wrapper.log (each resume typed into a terminal by
+                         `continuum run`; with debug logging on, also the limits
+                         it saw and what each decision was based on) instead of
+                         daemon.log.
   -h, --help             Show this help.
 
 Examples:
   continuum logs
   continuum logs -f
   continuum logs -n 200
+  continuum logs --grep 4f2c1d9e
+  continuum logs --wrapper
   continuum logs --hooks
 ```
 

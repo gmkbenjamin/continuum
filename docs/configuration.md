@@ -29,7 +29,7 @@
 | `claude_home`, `codex_home`, `grok_home`, `muse_home` | `~/.claude`, `~/.codex`, `~/.grok`, `~/.config/muse` | Where the agents keep their files. `install` sets these from `$CLAUDE_CONFIG_DIR`, `$CODEX_HOME`, `$GROK_HOME` and `$XDG_CONFIG_HOME` when your shell sets them, since the daemon started at login doesn't see those variables. |
 | `reset_hints_command` | none | A command printing `{"claude": "<RFC3339>"}`, used when a message gives no reset time. |
 | `autostart_daemon` | `true` | Start the daemon from hooks and `run` if it isn't running. `false` in standalone mode and after `continuum disable`; `continuum enable` turns it back on. |
-| `log_level` | `info` | `debug` also logs why: every event, check and delivery route, and hooks write to `hooks.log`. Also: `error`, `warn`. `CONTINUUM_DEBUG=1` turns on debug for one run. |
+| `log_level` | `info` | `debug` also logs why: every event, check and delivery route in `daemon.log`, what each wrapper saw and based a resume on in `wrapper.log`, and one line per hook call in `hooks.log`. `continuum debug on` and `off` set it; the running daemon, open sessions and hooks follow within seconds. Also: `error`, `warn`. `CONTINUUM_DEBUG=1` turns on debug for one run. |
 
 The scope is in `~/.continuum/scope.json` (use `continuum scope` and `choose`). Rules
 overrides go in `~/.continuum/rules.json` (see [docs/agents.md](agents.md)).
@@ -46,12 +46,13 @@ Everything is in `~/.continuum`; set `CONTINUUM_HOME` to move it.
 | `rules.json` | Your rules overrides (optional) |
 | `jobs.json`, `sessions.json`, `instances.json`, `offsets.json` | Scheduler state (scheduled resumes, known conversations, running wrapper instances, transcript offsets) |
 | `state.json` | Live session/wrapper snapshot published by the daemon for `status` and `sessions` |
-| `history.jsonl` | Every scheduled, delivered, skipped and failed resume |
-| `daemon.log`, `daemon.log.1` | Daemon log (rotates at 5 MB); `continuum logs -f` follows it |
-| `hooks.log`, `hooks.log.1` | One line per hook call, when debug logging is on (rotates at 2 MB) |
+| `history.jsonl` | Every scheduled, delivered, skipped and failed resume, with its folder and reason; `continuum history` shows it in plain words |
 | `history.jsonl.1` | The previous resume history, once `history.jsonl` passes 5 MB |
+| `daemon.log`, `daemon.log.1` | Daemon log (rotates at 5 MB); `continuum logs -f` follows it |
+| `wrapper.log`, `wrapper.log.1` | One line per resume typed into a terminal by `continuum run`, or declined, with the reason. With debug logging on, also the limits each wrapper saw and what each decision was based on (rotates at 2 MB); `continuum logs --wrapper` |
+| `hooks.log`, `hooks.log.1` | One line per hook call, when debug logging is on (rotates at 2 MB); `continuum logs --hooks` |
 | `stopped` | Left by `continuum stop`, so hooks don't start the daemon again; removed by `continuum start` and at login |
-| `daemon.stderr.log` | Crash output of the background daemon, if any |
+| `daemon.stderr.log` | Crash output of the background daemon, if any; `continuum diagnose` includes it |
 | `wrappers/` | One folder per running `continuum run` |
 | `install.json` | What `install` set up and your choices, for `update` and for restoring hooks |
 | `compat.json` | Results of the last update check, and what was learned about desktop apps |

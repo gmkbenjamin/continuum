@@ -133,8 +133,9 @@ func runInteractive(in *bufio.Reader, out io.Writer) error {
 			{{"6", "&Watch live in this terminal"}},
 			{{"7", "Start, stop or turn off &auto-start (now: " + daemonSummary(p) + ")"}},
 			{{"8", "Check everything (&doctor)"}},
-			{{"9", "Recent &log"}},
-			{{"10", "&Install, update or uninstall"}},
+			{{"9", "&History: recent limits and resumes"}},
+			{{"10", "Recent &log"}},
+			{{"11", "&Install, update or uninstall"}},
 			{{"q", "Quit"}},
 		}
 		t.showMenu(menu...)
@@ -159,9 +160,12 @@ func runInteractive(in *bufio.Reader, out io.Writer) error {
 			cmdDoctor()
 			t.pause()
 		case "9":
-			t.report(cmdLogs([]string{"-n", "40"}))
+			t.report(cmdHistory(nil))
 			t.pause()
 		case "10":
+			t.report(cmdLogs([]string{"-n", "40"}))
+			t.pause()
+		case "11":
 			t.lifecycle()
 		case "q", "quit", "exit", "0":
 			return nil

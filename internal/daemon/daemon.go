@@ -51,6 +51,10 @@ type Daemon struct {
 	DeliverFn func(deliver.Options, *core.Job) (deliver.Result, error)
 	NotifyFn  func(title, body string)
 	Log       *logx.Logger
+	// LogLevelFollowsConfig applies config.json's log_level to Log whenever
+	// the settings are read, so `continuum debug on` takes effect in a
+	// running daemon. Off when the level was fixed on the command line.
+	LogLevelFollowsConfig bool
 	// LiveFn reports whether a job's session is open right now (nil: unknown).
 	LiveFn func(*core.Job) *live.State
 	// HoldsFn: whether the agent lists pid as holding session id (nil: ask
@@ -275,6 +279,12 @@ func (d *Daemon) reload() {
 			} else {
 				d.configStamp = fileStamp{}
 			}
+			if d.LogLevelFollowsConfig {
+				level := LogLevel(cfg)
+				if d.Log.SetLevel(level) {
+					d.logf("log level is now %s", level)
+				}
+			}
 		}
 	}
 	scStamp, scCacheable := statStamp(scope.Path(d.Paths))
@@ -302,14 +312,30 @@ func (d *Daemon) reload() {
 	}
 }
 
+// LogLevel is the level the daemon logs at: log_level in config.json, or the
+// environment's CONTINUUM_LOG_LEVEL in its place, and debug whenever either
+// of them or CONTINUUM_DEBUG asks for it.
+func LogLevel(cfg core.Config) logx.Level {
+	if cfg.Debug() {
+		return logx.Debug
+	}
+	return logx.LevelFromEnv(logx.ParseLevel(cfg.LogLevel))
+}
+
 func (d *Daemon) logf(format string, args ...any) {
 	d.Log.Infof(format, args...)
 }
 
 func (d *Daemon) history(action string, j *core.Job, extra map[string]any) {
 	e := map[string]any{"action": action, "key": j.Key, "harness": j.Harness, "session": j.SessionID, "state": j.State}
+	if j.Cwd != "" {
+		e["cwd"] = j.Cwd // `continuum history` names the folder
+	}
 	for k, v := range extra {
 		e[k] = v
+	}
+	if action == "needs_user" && j.Result != "" && e["error"] == nil {
+		e["reason"] = j.Result // why it stopped, in the words `list` shows
 	}
 	store.AppendHistory(d.Paths.History, e)
 }

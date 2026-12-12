@@ -90,6 +90,10 @@ func main() {
 		err = cmdWatch(args)
 	case "logs", "log":
 		err = cmdLogs(args)
+	case "history":
+		err = cmdHistory(args)
+	case "debug":
+		err = cmdDebug(args)
 	case "start":
 		err = cmdStart()
 	case "stop":
@@ -517,7 +521,7 @@ func namedControlJobs(action, arg string, jobs map[string]*core.Job) ([]*core.Jo
 		return nil, fmt.Errorf("%q matches more than one session (%s); give more of the id", arg, strings.Join(keys, ", "))
 	}
 	if len(matched) == 0 {
-		return nil, fmt.Errorf("no resume matches %q (run `continuum list --all` to see resume history)", arg)
+		return nil, fmt.Errorf("no resume matches %q (`continuum list --all` shows every resume, `continuum history` what happened)", arg)
 	}
 	first := matched[0]
 	switch action {
@@ -759,7 +763,7 @@ func cmdStatus(args []string) error {
 		fmt.Println("  drafts:     submit existing text first, then resume")
 	}
 	if cfg.Debug() {
-		fmt.Printf("  logging:    debug (%s)\n", tildePath(p.Log))
+		fmt.Printf("  logging:    debug (%s; `continuum debug off` turns it off)\n", tildePath(p.Log))
 	}
 	fmt.Println()
 	printSessionTables(os.Stdout, rows, false)
@@ -802,7 +806,7 @@ func cmdStatus(args []string) error {
 			fmt.Printf("  %s  %s  %s  %s\n", shortKey(j), j.State, describeDue(j), j.Location.String())
 		}
 	}
-	fmt.Println("\n`continuum status --all` includes closed sessions. `continuum list --all` shows resume history.")
+	fmt.Println("\n`continuum status --all` includes closed sessions. `continuum history` shows what Continuum did.")
 	return nil
 }
 
@@ -1019,6 +1023,8 @@ func helpFor(name string) {
 			err = cmdWatch([]string{"-h"})
 		case "logs":
 			err = cmdLogs([]string{"-h"})
+		case "history":
+			err = cmdHistory([]string{"-h"})
 		case "diagnose":
 			err = cmdDiagnose([]string{"-h"})
 		case "status":

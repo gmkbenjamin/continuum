@@ -71,11 +71,30 @@ type Logger struct {
 
 func New(sinks ...Sink) *Logger { return &Logger{sinks: sinks, now: time.Now} }
 
+// SetLevel changes the level of every sink, so debug logging can be turned
+// on and off while the daemon runs. It reports whether anything changed.
+func (lg *Logger) SetLevel(l Level) bool {
+	if lg == nil {
+		return false
+	}
+	lg.mu.Lock()
+	defer lg.mu.Unlock()
+	changed := false
+	for i := range lg.sinks {
+		if lg.sinks[i].Level != l {
+			lg.sinks[i].Level, changed = l, true
+		}
+	}
+	return changed
+}
+
 // Enabled reports whether any sink takes messages at level l.
 func (lg *Logger) Enabled(l Level) bool {
 	if lg == nil {
 		return false
 	}
+	lg.mu.Lock()
+	defer lg.mu.Unlock()
 	for _, s := range lg.sinks {
 		if l >= s.Level {
 			return true
@@ -195,4 +214,20 @@ func (lf *File) Close() error {
 	err := lf.f.Close()
 	lf.f = nil
 	return err
+}
+
+// AppendLine adds one line in the log-file format to a small log that
+// short-lived processes share (hooks, wrappers). Each call opens the file, so
+// nothing is held open, and the file rotates to <name>.1 at maxBytes. Errors
+// are dropped: logging must never disturb what is being logged.
+func AppendLine(path string, maxBytes int64, l Level, msg string) {
+	if st, err := os.Stat(path); err == nil && maxBytes > 0 && st.Size() > maxBytes {
+		_ = os.Rename(path, path+".1")
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	fmt.Fprintf(f, "%s %-5s %s\n", time.Now().Format("2006-01-02 15:04:05.000"), strings.ToUpper(l.String()), strings.ReplaceAll(msg, "\n", " "))
 }
