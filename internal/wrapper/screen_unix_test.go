@@ -387,7 +387,7 @@ func runDraftScenario(t *testing.T, mode string, userInput []byte, recalled, dur
 // runDraftScript wraps a fake editor, types userInput into it and delivers a
 // resume. It returns what the editor recorded and the note the wrapper left for
 // the daemon, if the delivery did not go through.
-func runDraftScript(t *testing.T, script string, args []string, mode string, userInput []byte, duringDelivery string) (recorded, note string) {
+func runDraftScript(t *testing.T, script string, args []string, mode string, userInput []byte, duringDelivery string, then ...string) (recorded, note string) {
 	t.Helper()
 	oldClear, oldSubmit, oldRestore := draftClearDelay, draftSubmitDelay, draftRestoreDelay
 	draftClearDelay, draftSubmitDelay, draftRestoreDelay = 40*time.Millisecond, 120*time.Millisecond, 120*time.Millisecond
@@ -438,38 +438,49 @@ func runDraftScript(t *testing.T, script string, args []string, mode string, use
 	}
 	time.Sleep(250 * time.Millisecond)
 
-	reqData, _ := json.Marshal(map[string]string{
-		"id":         "r1",
-		"text":       "Continue.",
-		"draft_mode": mode,
-	})
-	reqPath := filepath.Join(inbox, "r1.json")
-	if err := os.WriteFile(reqPath, reqData, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if duringDelivery != "" {
-		for i := 0; i < 150; i++ {
-			if _, err := os.Stat(reqPath + ".inflight"); err == nil {
-				break
+	// Each further input in then is typed once the delivery before it is
+	// over, and followed by another delivery.
+	for n, input := range append([]string{""}, then...) {
+		if input != "" {
+			if _, err := inW.WriteString(input); err != nil {
+				t.Fatal(err)
 			}
-			time.Sleep(10 * time.Millisecond)
+			time.Sleep(250 * time.Millisecond)
 		}
-		if _, err := inW.WriteString(duringDelivery); err != nil {
+		id := fmt.Sprintf("r%d", n+1)
+		reqData, _ := json.Marshal(map[string]string{
+			"id":         id,
+			"text":       "Continue.",
+			"draft_mode": mode,
+		})
+		reqPath := filepath.Join(inbox, id+".json")
+		if err := os.WriteFile(reqPath, reqData, 0o600); err != nil {
 			t.Fatal(err)
 		}
-	}
-	// Wait until the wrapper finishes delivering the claimed request.
-	for i := 0; i < 60; i++ {
-		_, pending := os.Stat(reqPath)
-		_, claimed := os.Stat(reqPath + ".inflight")
-		if os.IsNotExist(pending) && os.IsNotExist(claimed) {
-			break
+		if duringDelivery != "" && n == 0 {
+			for i := 0; i < 150; i++ {
+				if _, err := os.Stat(reqPath + ".inflight"); err == nil {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			if _, err := inW.WriteString(duringDelivery); err != nil {
+				t.Fatal(err)
+			}
 		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	for _, suffix := range []string{".rejected", ".unconfirmed"} {
-		if data, err := os.ReadFile(filepath.Join(inbox, "r1"+suffix)); err == nil {
-			note = string(data)
+		// Wait until the wrapper finishes delivering the claimed request.
+		for i := 0; i < 60; i++ {
+			_, pending := os.Stat(reqPath)
+			_, claimed := os.Stat(reqPath + ".inflight")
+			if os.IsNotExist(pending) && os.IsNotExist(claimed) {
+				break
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		for _, suffix := range []string{".rejected", ".unconfirmed"} {
+			if data, err := os.ReadFile(filepath.Join(inbox, id+suffix)); err == nil {
+				note += string(data)
+			}
 		}
 	}
 	_, _ = inW.Write([]byte{0x04}) // Ctrl+D exits fake editor
@@ -480,6 +491,55 @@ func runDraftScript(t *testing.T, script string, args []string, mode string, use
 		t.Fatalf("read editor output: %v", err)
 	}
 	return string(data), note
+}
+
+func TestWrapperDraftRestoreMode(t *testing.T) {
+	// Cursor sits right in the middle of "banked": "when click on bank|ed reset"
+	input := append([]byte("when click on baned reset"), []byte("\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D\x1b[Dk")...)
+	got := runDraftScenario(t, core.DraftRestore, input, "", "", 0)
+	want := "SUBMIT:Continue.\nDRAFT:when click on banked reset\n"
+	if got != want {
+		t.Fatalf("restore mode mismatch:\ngot:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestWrapperDraftRestoreWaitsForSlowClear(t *testing.T) {
+	got := runDraftScenario(t, core.DraftRestore, []byte("original draft"), "", "", 250*time.Millisecond)
+	if want := "SUBMIT:Continue.\nDRAFT:original draft\n"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+func TestWrapperDraftSubmitMode(t *testing.T) {
+	input := append([]byte("when click on baned reset"), []byte("\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D\x1b[Dk")...)
+	got := runDraftScenario(t, core.DraftSubmit, input, "", "", 0)
+	want := "SUBMIT:when click on banked reset\nSUBMIT:Continue.\nDRAFT:\n"
+	if got != want {
+		t.Fatalf("submit mode mismatch:\ngot:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestWrapperDraftUncertainFallsBackToScreen(t *testing.T) {
+	// User pressed Up arrow to recall a draft from agent history.
+	got := runDraftScenario(t, core.DraftRestore, []byte("\x1b[A"), "recalled draft prompt", "", 0)
+	want := "SUBMIT:Continue.\nDRAFT:recalled draft prompt\n"
+	if got != want {
+		t.Fatalf("screen fallback restore mismatch:\ngot:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestWrapperMultilineDraftAndConcurrentTyping(t *testing.T) {
+	got := runDraftScenario(t, core.DraftRestore, []byte("\x1b[200~first line\nsecond line\x1b[201~"), "", "!", 0)
+	if want := "SUBMIT:Continue.\nDRAFT:first line\nsecond line!\n"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+func TestWrapperSubmitStopsWhenEnterKeepsDraftOpen(t *testing.T) {
+	got := runDraftScenario(t, core.DraftSubmit, []byte("draft\\"), "", "", 0)
+	if want := "DRAFT:draft\\\n\n"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
 }
 
 // fakeTranscriptScript is a python3 raw-mode TUI that echoes each sent message
@@ -516,7 +576,8 @@ try:
             if b == 4: # Ctrl+D exit sentinel
                 raise EOFError()
             if b == 13:
-                submitted.append("".join(buf))
+                if buf:
+                    submitted.append("".join(buf))
                 buf = []
             elif b in (127, 8):
                 buf = buf[:-1]
@@ -538,9 +599,33 @@ finally:
 // unsent draft: clearing it cannot work, and the resume failed over an input
 // box that was empty all along.
 func TestWrapperSentMessageIsNotADraft(t *testing.T) {
-	got, note := runDraftScript(t, fakeTranscriptScript, []string{"shown"}, core.DraftRestore, []byte("keep an eye on the site\r"), "")
-	if want := "SUBMIT:keep an eye on the site\nSUBMIT:Continue.\nDRAFT:\n"; got != want || note != "" {
+	for _, tc := range []struct{ name, input string }{
+		{"sent", "keep an eye on the site\r"},
+		{"then Enter on the empty box", "keep an eye on the site\r\r"},
+	} {
+		got, note := runDraftScript(t, fakeTranscriptScript, []string{"shown"}, core.DraftRestore, []byte(tc.input), "")
+		if want := "SUBMIT:keep an eye on the site\nSUBMIT:Continue.\nDRAFT:\n"; got != want || note != "" {
+			t.Errorf("%s: got %q with note %q, want %q delivered", tc.name, got, note, want)
+		}
+	}
+}
+
+// The resume Continuum typed is a sent message too: once the user touches the
+// keyboard, it is the one on screen behind the marker.
+func TestWrapperDeliveredResumeIsNotADraft(t *testing.T) {
+	got, note := runDraftScript(t, fakeTranscriptScript, []string{"shown"}, core.DraftRestore, []byte("keep an eye on the site\r"), "", "x\x7f")
+	if want := "SUBMIT:keep an eye on the site\nSUBMIT:Continue.\nSUBMIT:Continue.\nDRAFT:\n"; got != want || note != "" {
 		t.Fatalf("got %q with note %q, want %q delivered", got, note, want)
+	}
+}
+
+// A real draft that repeats the last message is checked against the input
+// box, not against that message in the transcript: with the box missing from
+// the model, nothing is typed and the draft stays.
+func TestWrapperDraftRepeatingTheSentMessageIsKept(t *testing.T) {
+	got, note := runDraftScript(t, fakeTranscriptScript, []string{"shown"}, core.DraftRestore, []byte("continue\rcontinue"), "")
+	if want := "SUBMIT:continue\nDRAFT:continue\n"; got != want || !strings.Contains(note, "could not verify the existing input against the prompt") {
+		t.Fatalf("got %q with note %q, want %q and a refusal", got, note, want)
 	}
 }
 
@@ -627,5 +712,134 @@ sys.stdin.read()
 	case <-done:
 	case <-time.After(10 * time.Second):
 		t.Fatal("the wrapper did not exit")
+	}
+}
+
+// The screen model follows the terminal too. The agent draws its input box
+// ten rows above a footer on the last row: in a model left at the old, shorter
+// size both land on its last row, the footer over the box, and the draft could
+// not be checked against the screen.
+func TestWrapperScreenModelFollowsTheTerminal(t *testing.T) {
+	ptmx, tty, err := pty.Open()
+	if err != nil {
+		t.Skipf("no pty: %v", err)
+	}
+	defer ptmx.Close()
+	defer tty.Close()
+	if err := pty.Setsize(ptmx, &pty.Winsize{Cols: 60, Rows: 8}); err != nil {
+		t.Fatal(err)
+	}
+	go func() { _, _ = io.Copy(io.Discard, ptmx) }()
+
+	home := t.TempDir()
+	t.Setenv("CONTINUUM_HOME", home)
+	outFile := filepath.Join(t.TempDir(), "editor.out")
+	const script = `
+import os, signal, sys, tty, termios
+
+out_path = sys.argv[1]
+fd = sys.stdin.fileno()
+old = termios.tcgetattr(fd)
+tty.setraw(fd)
+buf = []
+submitted = []
+
+def render(*_):
+    rows = os.get_terminal_size().lines
+    sys.stdout.write("\x1b[H\x1b[J\x1b[%d;1H> %s\x1b[%d;1Hrows %d" % (max(1, rows - 10), "".join(buf), rows, rows))
+    sys.stdout.flush()
+    with open(out_path + ".rows.tmp", "w") as f:
+        f.write(str(rows))
+    os.replace(out_path + ".rows.tmp", out_path + ".rows")
+
+signal.signal(signal.SIGWINCH, render)
+render()
+try:
+    while True:
+        data = os.read(fd, 4096)
+        i = 0
+        while i < len(data):
+            b = data[i]
+            i += 1
+            if b == 4: # Ctrl+D exit sentinel
+                raise EOFError()
+            if b == 0x1b: # an arrow key: the cursor is always at the end here
+                i += 2
+            elif b == 13:
+                submitted.append("".join(buf))
+                buf = []
+            elif b in (127, 8):
+                buf = buf[:-1]
+            elif b >= 32:
+                buf.append(chr(b))
+        render()
+except EOFError:
+    pass
+finally:
+    termios.tcsetattr(fd, termios.TCSADRAIN, old)
+    with open(out_path, "w") as f:
+        for s in submitted:
+            f.write("SUBMIT:" + s + "\n")
+        f.write("DRAFT:" + "".join(buf) + "\n")
+`
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = Run(Options{Harness: "antigravity", Argv: []string{"python3", "-c", script, outFile}, Stdin: tty, Stdout: tty})
+	}()
+	waitRows := func(want string) {
+		t.Helper()
+		var got []byte
+		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+			if got, _ = os.ReadFile(outFile + ".rows"); string(got) == want {
+				return
+			}
+		}
+		t.Fatalf("agent's terminal has %q rows, want %q", got, want)
+	}
+	waitRows("8")
+	if err := pty.Setsize(ptmx, &pty.Winsize{Cols: 100, Rows: 30}); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Kill(os.Getpid(), syscall.SIGWINCH); err != nil {
+		t.Fatal(err)
+	}
+	waitRows("30")
+	if _, err := ptmx.WriteString("draft"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(250 * time.Millisecond)
+
+	inboxes, _ := filepath.Glob(filepath.Join(home, "wrappers", "*", "inbox"))
+	if len(inboxes) != 1 {
+		t.Fatalf("found %d wrapper inboxes, want 1", len(inboxes))
+	}
+	reqPath := filepath.Join(inboxes[0], "r1.json")
+	if err := os.WriteFile(reqPath, []byte(`{"id":"r1","text":"Continue.","draft_mode":"restore"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 100; i++ {
+		_, pending := os.Stat(reqPath)
+		_, claimed := os.Stat(reqPath + ".inflight")
+		if os.IsNotExist(pending) && os.IsNotExist(claimed) {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	var note string
+	for _, suffix := range []string{".rejected", ".unconfirmed"} {
+		if data, err := os.ReadFile(filepath.Join(inboxes[0], "r1"+suffix)); err == nil {
+			note = string(data)
+		}
+	}
+	_, _ = ptmx.Write([]byte{0x04})
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the wrapper did not exit")
+	}
+	got, _ := os.ReadFile(outFile)
+	if want := "SUBMIT:Continue.\nDRAFT:draft\n"; string(got) != want || note != "" {
+		t.Fatalf("got %q with note %q, want %q delivered", got, note, want)
 	}
 }

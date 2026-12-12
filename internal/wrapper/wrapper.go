@@ -373,11 +373,15 @@ func Run(o Options) (int, error) {
 					// same marker as its input box. If the box itself is missing
 					// from the screen model, that message is what the model reads
 					// as the box. It is told apart by two things together: it is
-					// what the user last sent, and the agent's cursor, which stays
-					// where typing goes, is further down.
-					echo := false
+					// the last message sent, and the agent's cursor, which stays
+					// where typing goes, is further down. The input box is then
+					// not on the model's screen at all.
 					if draft.sent != "" && compactDraft(screenDraft) == compactDraft(draft.sent) {
+						echo := false
 						guard(func() { echo = screen.CursorBelowPrompt() })
+						if echo {
+							screenDraft, foundPrompt = "", false
+						}
 					}
 					cursor := draft.cursor
 					mu.Unlock()
@@ -398,20 +402,16 @@ func Run(o Options) (int, error) {
 					if uncertain {
 						// A wrapped or multiline screen capture cannot establish
 						// the original line breaks or the editor's cursor offset.
-						// Nor can a sent message in the transcript: what the input
-						// box holds is then unknown.
-						if !foundPrompt || echo || strings.ContainsRune(screenDraft, '\n') {
+						if !foundPrompt || strings.ContainsRune(screenDraft, '\n') {
 							return "could not read the existing input safely; clear or submit it, then resume", false
 						}
 						saved = screenDraft
-					} else if saved == "" && hadInput && foundPrompt && screenDraft != "" && !echo {
+					} else if saved == "" && hadInput && foundPrompt && screenDraft != "" {
 						// The screen shows text in the input box after user input
 						// even though the keystroke buffer reset (e.g. Enter accepted
 						// a completion rather than submitting). Protect it as an
 						// uncertain draft, without flagging non-dim placeholders when
-						// the user has not typed. A sent message in the transcript
-						// is not one: clearing it cannot work, and the resume would
-						// fail over an empty input box.
+						// the user has not typed.
 						if strings.ContainsRune(screenDraft, '\n') {
 							return "could not read the existing input safely; clear or submit it, then resume", false
 						}
@@ -500,6 +500,7 @@ func Run(o Options) (int, error) {
 						dialog = r.BlockingDialogAnywhere(ansi.Strip(sinceInput.String()))
 						text, found, _ := screenPromptDraft()
 						draft.Reset()
+						draft.sent = saved
 						mu.Unlock()
 						if dialog != "" {
 							return fmt.Sprintf("the draft was submitted and a menu or prompt opened (%q)", dialog), true
@@ -516,6 +517,7 @@ func Run(o Options) (int, error) {
 					sinceInput.Reset()
 					draft.Reset()
 					draft.hadInput = false
+					draft.sent = req.Text // the transcript shows it from here on
 					turnGen++
 					changed = false
 					staleDirty = false

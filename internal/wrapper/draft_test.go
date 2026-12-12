@@ -151,6 +151,7 @@ func TestDraftBufferRemembersWhatWasSent(t *testing.T) {
 		{"recalled from history", "\x1b[A\r", ""},
 		{"completed with tab", "@fi\t\r", ""},
 		{"not sent yet", "one\rtwo", "one"},
+		{"enter on an empty box", "one\r\r", "one"},
 	} {
 		var d draftBuffer
 		d.Feed([]byte(tc.input))

@@ -26,8 +26,9 @@ type draftBuffer struct {
 	pasteCR   bool
 	userInput bool
 	hadInput  bool // true if user typed since the last resume delivery
-	// sent is what the last Enter submitted, "" when the buffer could not
-	// say. The agent goes on showing it in its transcript.
+	// sent is the last message submitted, by the user's Enter or by a
+	// delivery, "" when the buffer could not say. The agent goes on showing
+	// it in its transcript.
 	sent string
 }
 
@@ -202,8 +203,9 @@ func (d *draftBuffer) enter() bool {
 		d.uncertain = true
 		return false
 	}
-	d.sent = ""
-	if !d.uncertain {
+	if d.uncertain {
+		d.sent = ""
+	} else if len(d.runes) > 0 { // Enter on an empty box sends nothing
 		d.sent = string(d.runes)
 	}
 	d.Reset()

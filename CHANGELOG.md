@@ -4,7 +4,7 @@ All notable changes to Continuum. Versions follow [Semantic Versioning](https://
 
 ## [0.20.7] - 2026-12-12
 
-- Stop taking a message you already sent for an unsent draft. Agents show sent messages in the transcript behind the same marker as the input box, and the wrapper tried to clear that text, then gave up with "could not confirm that the existing input was cleared" over an empty input box. Text seen only on screen is no longer protected as a draft when it is what you last sent and the agent's cursor is further down, past other output. If keys that can change the input box were pressed since, the wrapper declines instead, so another route or a retry can deliver the resume.
+- Stop taking a message that was already sent for an unsent draft. Agents show sent messages in the transcript behind the same marker as the input box, and the wrapper tried to clear that text, then gave up with "could not confirm that the existing input was cleared" over an empty input box. Text on screen that is the last message sent, by you or by Continuum, is no longer read as the input box when the agent's cursor is further down, past other output. With nothing typed since, the resume is delivered. If you have typed, or pressed keys that can change the input box, the wrapper declines without touching anything, so another route or a retry can deliver it.
 - Resize the wrapper's copy of the agent's screen together with the agent's terminal instead of up to half a second later, so a redraw after a resize is recorded at the right size.
 
 ## [0.20.6] - 2026-12-10
