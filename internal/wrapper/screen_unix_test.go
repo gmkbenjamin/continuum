@@ -368,7 +368,7 @@ try:
                 raise EOFError()
             if b >= 32:
                 buf.insert(cur, chr(b)); cur += 1
-                if draw_delay:
+                if draw_delay and submitted: # the restore, not the user's typing
                     time.sleep(draw_delay)
                 render()
             i += 1
@@ -515,7 +515,8 @@ func TestWrapperDraftRestoreWaitsForSlowClear(t *testing.T) {
 }
 
 // An editor that draws each character as it takes it in has not shown the
-// whole restored draft by the first look at the screen.
+// whole restored draft by the first look at the screen. (It is slow only
+// after the resume: the draft itself must be on screen when the resume comes.)
 func TestWrapperDraftRestoreWaitsForSlowDraw(t *testing.T) {
 	got, note := runDraftScript(t, "antigravity", fakeLineEditorScript, []string{"", "0", "0.01"}, core.DraftRestore, []byte("original draft"), "")
 	if want := "SUBMIT:Continue.\nDRAFT:original draft\n"; got != want || note != "" {
