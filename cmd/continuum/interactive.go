@@ -416,6 +416,7 @@ func (t *tui) scope() {
 	fmt.Fprintln(t.out)
 	t.report(cmdScope(nil))
 	t.report(cmdClosed(nil))
+	t.report(cmdBackground(nil))
 	t.report(cmdDraft(nil))
 	closedOpt := option{"3", "Stop tracking c&losed sessions"}
 	if !cfg.ClosedSessionsTracked() {
@@ -425,7 +426,11 @@ func (t *tui) scope() {
 	if cfg.DraftMode() == core.DraftSubmit {
 		draftOpt = option{"4", "Restore existing &draft text after resuming"}
 	}
-	menu := []option{{"1", "Resume &every session"}, {"2", "Resume &chosen sessions only"}, closedOpt, draftOpt}
+	backgroundOpt := option{"5", "Resume closed sessions in the &background, with nothing open"}
+	if cfg.BackgroundResumesAllowed() {
+		backgroundOpt = option{"5", "Resume closed sessions only while their agent is open (no &background resumes)"}
+	}
+	menu := []option{{"1", "Resume &every session"}, {"2", "Resume &chosen sessions only"}, closedOpt, draftOpt, backgroundOpt}
 	fmt.Fprintln(t.out)
 	t.showMenu(menu[:2], menu[2:])
 	fmt.Fprintln(t.out, "  (Choose or exclude sessions in Sessions, 2 or e in the main menu.)")
@@ -448,6 +453,13 @@ func (t *tui) scope() {
 			t.report(cmdDraft([]string{"restore"}))
 		} else {
 			t.report(cmdDraft([]string{"submit"}))
+		}
+		t.pause()
+	case "5":
+		if cfg.BackgroundResumesAllowed() {
+			t.report(cmdBackground([]string{"off"}))
+		} else {
+			t.report(cmdBackground([]string{"on"}))
 		}
 		t.pause()
 	}

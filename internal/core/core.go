@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-var Version = "0.21.0"
+var Version = "0.22.0"
 
 // Location says where an agent is running so input can be delivered to it
 // without focusing any window.
@@ -80,6 +80,9 @@ type Event struct {
 	TranscriptSize int64     `json:"transcript_size,omitempty"`
 	// Hit is the exact limit text matched on screen (wrapper and pane events).
 	Hit string `json:"hit,omitempty"`
+	// BankedHint, on a usage limit read off the screen: what the agent shows
+	// there about a banked reset the account could spend to lift it now.
+	BankedHint string `json:"banked_hint,omitempty"`
 	// RequestAt, on activity: the model answered, on the account's own plan
 	// (not usage credits), a request sent no earlier than this. After another
 	// session's limit hit, that means the account's limit was lifted early (a
@@ -161,6 +164,13 @@ type Job struct {
 	// WaitingOpen: the session is open somewhere Continuum can't type; it is
 	// re-checked every couple of minutes (the user was told once).
 	WaitingOpen bool `json:"waiting_open,omitempty"`
+	// WaitingAgent: the resume is held because the agent is not open anywhere
+	// (no CLI, no desktop app) and background resumes are off. Set together
+	// with WaitingOpen; it continues once the agent is open again.
+	WaitingAgent bool `json:"waiting_agent,omitempty"`
+	// BackgroundOK: you asked for this resume yourself (resume-now), so it
+	// goes ahead even while the agent is not open anywhere.
+	BackgroundOK bool `json:"background_ok,omitempty"`
 	// StaleCopyPID: the only process holding the session is an out-of-date
 	// copy (not the process the hooks last heard from, which has exited).
 	// Continuum doesn't type into it; it waits for it to close.
@@ -181,6 +191,11 @@ type Job struct {
 	LiftFailed bool `json:"lift_failed,omitempty"`
 	// LimitID: which of the account's limits was hit, when the agent says.
 	LimitID string `json:"limit_id,omitempty"`
+	// BankedHint: what the agent or provider says about a banked reset the
+	// account holds, which would lift this limit now if spent ("1 banked
+	// reset, expires Sun 20 Dec"). BankedPromptedAt: when the user was told.
+	BankedHint       string    `json:"banked_hint,omitempty"`
+	BankedPromptedAt time.Time `json:"banked_prompted_at,omitzero"`
 	// CodexQuota matches a blocked window read from the provider to this stall.
 	CodexQuota *CodexQuotaBinding `json:"codex_quota,omitempty"`
 	// Model: the model the session was using when it hit the limit, when
@@ -302,6 +317,11 @@ type Config struct {
 	// terminal or process closes (default: true). When false, Continuum only
 	// tracks open sessions and drops pending resumes once a session closes.
 	TrackClosedSessions *bool `json:"track_closed_sessions,omitempty"`
+	// BackgroundResumes lets Continuum continue a session through the
+	// agent's own command while that agent is not open anywhere: no CLI in a
+	// terminal and no desktop app (default: false). When false, such a
+	// resume waits until the agent is open again.
+	BackgroundResumes *bool `json:"background_resumes,omitempty"`
 	// DraftHandling controls what Continuum does when the chat input box
 	// already has unsubmitted text at resume time: "restore" (default: clear
 	// the draft, send the resume message, then put the draft back) or "submit"
@@ -399,9 +419,13 @@ func (c Config) NotifyEnabled() bool         { return b(c.Notify, true) }
 func (c Config) AutostartEnabled() bool      { return b(c.AutostartDaemon, true) }
 func (c Config) CopiesAllowed() bool         { return b(c.AllowCopies, false) }
 func (c Config) ClosedSessionsTracked() bool { return b(c.TrackClosedSessions, true) }
-func (c Config) KeepAwake() time.Duration    { return time.Duration(i(c.KeepAwakeHours, 8)) * time.Hour }
-func (c Config) MaxWait() time.Duration      { return time.Duration(i(c.MaxWaitHours, 24*8)) * time.Hour }
-func (c Config) CatchUp() time.Duration      { return time.Duration(i(c.CatchUpHours, 12)) * time.Hour }
+
+// BackgroundResumesAllowed: continue a session through the agent's own
+// command even while the agent is not open anywhere.
+func (c Config) BackgroundResumesAllowed() bool { return b(c.BackgroundResumes, false) }
+func (c Config) KeepAwake() time.Duration       { return time.Duration(i(c.KeepAwakeHours, 8)) * time.Hour }
+func (c Config) MaxWait() time.Duration         { return time.Duration(i(c.MaxWaitHours, 24*8)) * time.Hour }
+func (c Config) CatchUp() time.Duration         { return time.Duration(i(c.CatchUpHours, 12)) * time.Hour }
 func (c Config) HarnessEnabled(h string) bool {
 	if v, ok := c.Harnesses[h]; ok {
 		return v

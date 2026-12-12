@@ -15,6 +15,7 @@ const (
 	PhaseScheduled        JobPhase = "scheduled"
 	PhaseWaitingOpen      JobPhase = "waiting_open"
 	PhaseWaitingStaleCopy JobPhase = "waiting_stale_copy"
+	PhaseWaitingAgent     JobPhase = "waiting_agent"
 	PhaseDelivered        JobPhase = "delivered"
 	PhaseTurnFailed       JobPhase = "turn_failed"
 	PhaseNeedsUser        JobPhase = "needs_user"
@@ -33,6 +34,9 @@ func JobPhaseOf(j *core.Job) JobPhase {
 	case core.StatePending:
 		if j.StaleCopyPID > 0 {
 			return PhaseWaitingStaleCopy
+		}
+		if j.WaitingAgent {
+			return PhaseWaitingAgent
 		}
 		if j.WaitingOpen {
 			return PhaseWaitingOpen
@@ -64,6 +68,7 @@ func JobPhaseOf(j *core.Job) JobPhase {
 
 func clearJobWait(j *core.Job) {
 	j.WaitingOpen = false
+	j.WaitingAgent = false
 	j.StaleCopyPID = 0
 	j.WaitingSince = time.Time{}
 }
@@ -71,14 +76,18 @@ func clearJobWait(j *core.Job) {
 func markJobPending(j *core.Job, dueAt, now time.Time) {
 	clearJobWait(j)
 	j.RetryResetUnconfirmed = false
+	j.BackgroundOK = false
 	j.State = core.StatePending
 	j.Result = ""
 	j.DueAt = dueAt
 	j.UpdatedAt = now
 }
 
+// markJobResumeNow: the user asked for this resume, so it also goes ahead
+// while the agent is not open anywhere (BackgroundOK).
 func markJobResumeNow(j *core.Job, now time.Time) {
 	markJobPending(j, now, now)
+	j.BackgroundOK = true
 	j.TurnFailed = ""
 	j.TurnFailedAt = time.Time{}
 	j.ResumeSettled = false
@@ -86,6 +95,7 @@ func markJobResumeNow(j *core.Job, now time.Time) {
 
 func markJobRequeued(j *core.Job, now time.Time) {
 	clearJobWait(j)
+	j.BackgroundOK = false
 	j.State = core.StatePending
 	j.Result = ""
 	j.DueAt = now
@@ -100,11 +110,16 @@ func markJobRequeued(j *core.Job, now time.Time) {
 // markJobWaitingOpen puts j into PhaseWaitingOpen and reports whether this
 // began a new wait period.
 func markJobWaitingOpen(j *core.Job, reason string, now time.Time) bool {
-	first := !j.WaitingOpen
+	first := !j.WaitingOpen || j.WaitingAgent
 	if first {
+		// Going from waiting for the agent to waiting for the session is
+		// one wait: the day it may last started with the first.
+		if !j.WaitingOpen || j.WaitingSince.IsZero() {
+			j.WaitingSince = now
+		}
 		j.WaitingOpen = true
-		j.WaitingSince = now
 	}
+	j.WaitingAgent = false
 	j.StaleCopyPID = 0
 	j.Result = reason
 	j.UpdatedAt = now
@@ -119,7 +134,26 @@ func markJobWaitingStaleCopy(j *core.Job, pid int, reason string, now time.Time)
 		j.WaitingOpen = true
 		j.WaitingSince = now
 	}
+	j.WaitingAgent = false
 	j.StaleCopyPID = pid
+	j.Result = reason
+	j.UpdatedAt = now
+	return first
+}
+
+// markJobWaitingAgent puts j into PhaseWaitingAgent (the agent is not open
+// anywhere and background resumes are off) and reports whether this began a
+// new wait period.
+func markJobWaitingAgent(j *core.Job, reason string, now time.Time) bool {
+	first := !j.WaitingAgent
+	if first {
+		if !j.WaitingOpen || j.WaitingSince.IsZero() {
+			j.WaitingSince = now // else the wait it was already in goes on
+		}
+		j.WaitingOpen = true
+		j.WaitingAgent = true
+	}
+	j.StaleCopyPID = 0
 	j.Result = reason
 	j.UpdatedAt = now
 	return first
@@ -167,6 +201,7 @@ func markJobCancelled(j *core.Job, reason string, now time.Time) {
 func markJobDelivered(j *core.Job, via, detail string, now time.Time) {
 	clearJobWait(j)
 	j.State = core.StateDelivered
+	j.BackgroundOK = false
 	j.TurnFailed = ""
 	j.TurnFailedAt = time.Time{}
 	j.ResumeSettled = false

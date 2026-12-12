@@ -69,6 +69,7 @@ func sessionRows(window time.Duration, includeParked bool) []sessionRow {
 			continue
 		}
 		s.ResumesClosed = resumesClosed(r, cfg, s.Harness)
+		s.Background = cfg.BackgroundResumesAllowed()
 		probe := &core.Job{Harness: s.Harness, SessionID: s.ID, Cwd: s.Cwd, Location: s.Location}
 		covered, _ := sc.Covers(probe)
 		row := sessionRow{
@@ -160,6 +161,16 @@ func hostFromEnv(r *rules.Rules, env map[string]string) string {
 // sessionState says what a session is doing, most important first: what
 // Continuum is about to do, then what the agent reports, then recency.
 func sessionState(s knownSession, j *core.Job, covered bool, now time.Time) (string, string) {
+	state, detail := sessionStateOf(s, j, covered, now)
+	if state == "limit" && j != nil && j.BankedHint != "" && j.Kind == core.KindUsageLimit &&
+		j.LiftedAt.IsZero() && !j.BankedPromptedAt.IsZero() && daemon.JobPhaseOf(j) == daemon.PhaseScheduled {
+		// A weekly limit the account could lift now with a banked reset.
+		detail += " · banked reset available"
+	}
+	return state, detail
+}
+
+func sessionStateOf(s knownSession, j *core.Job, covered bool, now time.Time) (string, string) {
 	phase := daemon.JobPhaseOf(j)
 	if s.StaleCopy || phase == daemon.PhaseWaitingStaleCopy {
 		// Only an out-of-date copy is open: Continuum won't type into it.
@@ -194,6 +205,9 @@ func sessionState(s knownSession, j *core.Job, covered bool, now time.Time) (str
 		}
 		if !s.Open && s.Checked && !(s.Live && s.Kind == "background") {
 			// Checked and closed: no pane to type into.
+			if s.ResumesClosed && !s.Background && !j.BackgroundOK {
+				return "limit", "closed · usage limit · continues it " + whenShort(j.DueAt, now) + " if its agent is open, else once you open it"
+			}
 			if s.ResumesClosed {
 				return "limit", "closed · usage limit · continues it in the background " + whenShort(j.DueAt, now)
 			}
@@ -205,6 +219,12 @@ func sessionState(s knownSession, j *core.Job, covered bool, now time.Time) (str
 			return "outage", "API error · retrying " + whenShort(j.DueAt, now)
 		}
 		return "limit", "limit reset · waiting until Continuum can type into it"
+	case daemon.PhaseWaitingAgent:
+		what := "limit reset"
+		if j.Kind == core.KindTransient {
+			what = "API error"
+		}
+		return "limit", "closed · " + what + " · waiting for you to open the agent (or `continuum resume-now`)"
 	case daemon.PhaseNeedsUser:
 		detail := "needs you: " + clip(firstLineOf(j.Result), 60)
 		if !s.Open {

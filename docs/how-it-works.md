@@ -69,6 +69,22 @@ from the next one that does. Failing that, it retries with backoff. Transient er
 streams and provider token-rate errors) wait 2 minutes before the first resume by default.
 Repeated failures back off to 5, 15, 30 and 60 minutes, subject to the attempt limit.
 
+**A banked reset you hold.** Some providers grant limit resets to spend whenever you
+choose. When a session hits its weekly limit and the account holds one, Continuum
+tells you once, with a notification and a line in `continuum history`, and
+`continuum status` shows `banked reset available` on the waiting session. It never
+spends one for you. It learns of them from:
+
+- **Codex:** the reset credits `account/rateLimits/read` reports with the account's
+  limits (how many, and when the first expires), on the check described below.
+- **Claude Code:** the line it shows next to the limit, `/limit-reset to use your ...`
+  (`banked_reset_patterns` in the rules), read off the screen of a session running
+  under `continuum run`. (Claude's panes are not scanned: its hooks report its limits.)
+- **Antigravity CLI:** `N banked resets available` and `Use banked reset & retry` on
+  its limit screen, read under `continuum run` or in a tmux pane.
+
+A 5-hour limit is not announced: it resets sooner than a banked reset is worth.
+
 **Limits that come back early.** A limit can be lifted before the reset it announced:
 you spend a banked limit reset (Claude: claude.ai Settings > Usage, the Desktop app or
 `/limit-reset`; Codex: the usage summary in ChatGPT or the Codex app). Continuum then
@@ -149,6 +165,19 @@ Continuum only ever continues the original session:
   Continuum continues it under its own id with `claude --bg --resume <id>`,
   `codex queue --thread <id> --resume` or `grok --resume <id> --single <message>`. It's the same conversation, and nothing else
   has it open, so nothing is copied.
+- **The session is closed and its agent isn't open anywhere.** Those commands run the
+  session where nobody is looking: Codex's app server keeps working with no window, and
+  a resumed turn can spend a whole usage window unseen. So by default Continuum runs
+  them only while the agent is open somewhere, its CLI in a terminal or its desktop
+  app. Helper processes (an app server, `codex exec`, `claude --print`, a background
+  launch) don't count as open. Otherwise the resume is held: `continuum status` shows
+  it waiting, it goes ahead within a minute of you opening the agent, and after 24
+  hours it is parked as "needs you". A held resume doesn't keep the computer awake.
+  `continuum resume-now` continues it right away, and `continuum background on`
+  (`background_resumes`) continues closed sessions whatever is open, as before 0.22.
+  A session that is open, or still running in the agent's own background service
+  (`claude --bg`), is not affected. One that has stopped there is closed like any
+  other, and is held.
 - **Only an out-of-date copy is open.** The same conversation can be open in two
   processes (resumed again in another pane). Continuum resumes the one its hooks last
   heard from. If that one has closed (or moved on to another conversation) and only an
@@ -214,6 +243,8 @@ can start a turn in the exact thread already loaded by the local server. This
 works for the Codex app and CLI sessions connected to that server. For closed
 sessions, Continuum can use `codex queue`. If Codex accepts a queued prompt and
 reports that it could not reopen the thread, Continuum asks you to open it.
+Codex's server is a background service that outlives the app and the CLI, so
+both routes wait for Codex itself to be open unless background resumes are on.
 The detached `codex exec resume` fallback reports success after it sees a turn
 start in the target thread.
 

@@ -41,7 +41,15 @@ func TestSessionStates(t *testing.T) {
 		{knownSession{Open: true}, &core.Job{State: core.StateIgnored, Result: "excluded: every session in /x", UpdatedAt: now}, "not_resuming", "excluded"},
 		{knownSession{Open: false, LastSeen: now.Add(-3 * time.Hour)}, nil, "closed", "closed"},
 		// Closed while waiting on its limit: say so, and how it continues.
-		{knownSession{Open: false, Checked: true, ResumesClosed: true}, &core.Job{State: core.StatePending, Kind: core.KindUsageLimit, DueAt: now.Add(2 * time.Hour)}, "limit", "closed · usage limit · continues it in the background 11:00"},
+		{knownSession{Open: false, Checked: true, ResumesClosed: true, Background: true}, &core.Job{State: core.StatePending, Kind: core.KindUsageLimit, DueAt: now.Add(2 * time.Hour)}, "limit", "closed · usage limit · continues it in the background 11:00"},
+		// Background resumes off (the default): only while its agent is open.
+		{knownSession{Open: false, Checked: true, ResumesClosed: true}, &core.Job{State: core.StatePending, Kind: core.KindUsageLimit, DueAt: now.Add(2 * time.Hour)}, "limit", "closed · usage limit · continues it 11:00 (in 2h) if its agent is open, else once you open it"},
+		// ... unless you asked for this one (resume-now).
+		{knownSession{Open: false, Checked: true, ResumesClosed: true}, &core.Job{State: core.StatePending, Kind: core.KindUsageLimit, DueAt: now.Add(2 * time.Hour), BackgroundOK: true}, "limit", "continues it in the background 11:00"},
+		// A weekly limit, and the account holds a banked reset the user was told of.
+		{knownSession{Live: true, Status: "idle", Open: true}, &core.Job{State: core.StatePending, Kind: core.KindUsageLimit, DueAt: now.Add(2 * time.Hour), BankedHint: "1 banked reset", BankedPromptedAt: now}, "limit", "resumes 11:00 (in 2h) · banked reset available"},
+		// Held: the limit reset, but the agent is not open anywhere.
+		{knownSession{Open: false, Checked: true, ResumesClosed: true}, &core.Job{State: core.StatePending, Kind: core.KindUsageLimit, WaitingOpen: true, WaitingAgent: true}, "limit", "closed · limit reset · waiting for you to open the agent"},
 		// No resume command for a closed session (or headless off): say so.
 		{knownSession{Open: false, Checked: true}, &core.Job{State: core.StatePending, Kind: core.KindUsageLimit, DueAt: now.Add(2 * time.Hour)}, "limit", "closed · usage limit · reopen it"},
 		// Only an out-of-date copy is open: shown, and not typed into.

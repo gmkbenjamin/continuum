@@ -6,7 +6,9 @@ after the limit resets.**
 Continuum watches Claude Code, Codex, Grok Build, Muse Code, Cursor CLI, OpenCode and
 other coding agents. When one stops on a usage limit or a temporary API error,
 Continuum waits for the reset and resumes the same conversation. It can resume a
-closed conversation when the agent supports it.
+closed conversation when the agent supports it. It does that only while the agent
+is open somewhere (its CLI or its desktop app), unless you turn on background
+resumes with `continuum background on`.
 
 Monitoring, scheduling and quota checks use no model tokens. A resume sends a
 prompt to your agent and the resumed turn uses your plan or API credits as usual.
@@ -44,7 +46,9 @@ default after a known reset to continue on its own. [Grace period settings](docs
 
 While Codex sessions are waiting for a known reset, Continuum checks quota through
 the signed-in Codex CLI. It can pick up banked and provider-issued resets even
-while Codex is idle. [How early reset detection works](docs/how-it-works.md#how-it-works)
+while Codex is idle. When a weekly limit is hit and the account holds a banked
+reset (Codex, Claude Code, Antigravity CLI), Continuum tells you, so you can spend
+it instead of waiting days. It never spends one itself. [How early reset detection works](docs/how-it-works.md#how-it-works)
 
 ## Install
 
@@ -79,6 +83,7 @@ continuum list              # scheduled and recent resumes
 continuum resume-now <id>   # don't wait for the reset (`all`: every waiting session)
 continuum cancel <id>       # leave a session stalled
 continuum closed off        # track and resume open sessions only (`on` restores default)
+continuum background on     # resume closed sessions even with the agent not open anywhere
 continuum dismiss closed    # remove closed sessions already shown in status
 continuum history           # what Continuum did, in plain words
 continuum doctor            # check everything

@@ -76,6 +76,10 @@ func resumeCodexServer(o Options, job *core.Job) (Result, error) {
 	default:
 		return Result{}, errSkip
 	}
+	// The shared server keeps threads loaded with nothing attached to them.
+	if err := backgroundBlocked(o, o.Rules.Harness(job.Harness), job); err != nil {
+		return Result{}, err
+	}
 	if o.DryRun {
 		return Result{Via: "codex-app-server", Detail: "dry run: would start a turn in the loaded Codex thread"}, nil
 	}

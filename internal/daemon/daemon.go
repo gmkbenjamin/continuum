@@ -57,6 +57,9 @@ type Daemon struct {
 	LogLevelFollowsConfig bool
 	// LiveFn reports whether a job's session is open right now (nil: unknown).
 	LiveFn func(*core.Job) *live.State
+	// AgentRunningFn reports whether an agent is open anywhere right now: its
+	// CLI in a terminal or its desktop app (nil: delivery asks the system).
+	AgentRunningFn func(h *rules.Harness) (what string, running, checked bool)
 	// HoldsFn: whether the agent lists pid as holding session id (nil: ask
 	// the agent through LiveFn).
 	HoldsFn func(harness, id string, pid int) bool
@@ -98,6 +101,7 @@ type Daemon struct {
 	settingsUnreadable bool
 	codexQuotaPoll     codexQuotaPoll
 	liveFinder         *live.Finder
+	agentOpenSeen      map[string]agentOpenAnswer
 	configStamp        fileStamp
 	scopeStamp         fileStamp
 	messagesStamp      fileStamp
@@ -153,6 +157,7 @@ func New(p core.Paths) (*Daemon, error) {
 		Awake:     awake.New(),
 	}
 	d.LiveFn = d.liveState
+	d.AgentRunningFn = d.agentRunning
 	d.reload()
 	var err error
 	if d.Jobs, err = store.LoadJobs(p.Jobs); err != nil {

@@ -168,9 +168,11 @@ to see recent closed sessions and parked resumes that need your attention.
            prompt is open), usage limit · resumes 10:55 (in 2h),
            API error · retrying, resumed 10:55 by Continuum, needs you
            (billing, sign-in), not resuming (excluded or not chosen),
-           closed, closed · usage limit (continued in the background with
-           the agent's own resume command, or "reopen it to continue" when it
-           has none), another copy (the same conversation is open in a second
+           closed, closed · usage limit (continued with the agent's own
+           resume command once its agent is open, or in the background with
+           ` + "`continuum background on`" + `; "reopen it to continue" when it has
+           none), limit reset · waiting for you to open the agent, banked reset
+           available (a weekly limit the account could lift now), another copy (the same conversation is open in a second
            process; Continuum resumes the one its hooks last heard from),
            out-of-date copy (that process has closed or moved on and only an
            older copy is open: Continuum won't type into it, and continues
@@ -355,6 +357,29 @@ Sessions already listed can be removed with ` + "`continuum dismiss closed`" + `
 Sets ` + "`track_closed_sessions`" + ` in ~/.continuum/config.json and applies within seconds.`,
 		ArgsHelp: [][2]string{{"on", "track and resume closed sessions (the default)"}, {"off", "only track open sessions; drop resumes once a session closes"}, {"default", "back to the built-in default (on)"}},
 		Examples: []string{"continuum closed", "continuum closed off", "continuum closed on"},
+	},
+	{
+		Name: "background", Group: "Tuning", Args: "[on|off|default]",
+		Summary: "Resume closed sessions with nothing open, or wait for the agent",
+		Detail: `A closed session can only be continued with the agent's own command, which
+runs it where nobody is looking (Codex's app server, a headless Claude). By
+default Continuum does that only while the agent is open somewhere: its CLI in
+a terminal, or its desktop app. With the agent closed, the resume is held:
+` + "`continuum status`" + ` shows it waiting, and it goes ahead within a minute of you
+opening the agent. After 24 hours it is parked as "needs you".
+
+Turn this on to continue closed sessions in the background whatever is open,
+as Continuum did before 0.22. ` + "`continuum resume-now`" + ` always continues a held
+session right away, whatever this setting.
+
+Sessions that are open are not affected: Continuum types into those. Nor is
+a session still running in the agent's own background service (claude --bg);
+one that has stopped there is closed like any other.
+Sets ` + "`background_resumes`" + ` in ~/.continuum/config.json and applies within a minute.
+(This is about resumes. Whether Continuum itself runs in the background is
+` + "`continuum install --standalone`" + ` or ` + "`--background`" + `.)`,
+		ArgsHelp: [][2]string{{"on", "continue closed sessions in the background, even with nothing open"}, {"off", "wait until the agent is open (the default)"}, {"default", "back to the built-in default (off)"}},
+		Examples: []string{"continuum background", "continuum background on", "continuum background off"},
 	},
 	{
 		Name: "draft", Aliases: []string{"drafts"}, Group: "Tuning", Args: "[restore|submit|default]",

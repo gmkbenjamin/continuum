@@ -34,6 +34,9 @@ type knownSession struct {
 	// ResumesClosed: Continuum can continue it once closed, with the agent's
 	// own resume command (set by sessionRows).
 	ResumesClosed bool
+	// Background: closed sessions are continued even while their agent is
+	// not open anywhere (background_resumes; set by sessionRows).
+	Background bool
 	// StaleCopy: an out-of-date copy of the conversation is the only process
 	// holding it: the process the hooks last heard from has exited.
 	// Continuum won't type into it.

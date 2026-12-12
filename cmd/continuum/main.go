@@ -136,6 +136,8 @@ func main() {
 		err = cmdGrace(args)
 	case "closed":
 		err = cmdClosed(args)
+	case "background":
+		err = cmdBackground(args)
 	case "draft", "drafts":
 		err = cmdDraft(args)
 	case "message", "messages", "msg":

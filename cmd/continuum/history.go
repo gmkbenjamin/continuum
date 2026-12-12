@@ -185,7 +185,7 @@ func collapseHistory(list []histEntry) []histEntry {
 			case "scheduled":
 				gap := e.Due.Sub(prev.Due)
 				repeat = prev.Kind == e.Kind && gap > -2*time.Minute && gap < 2*time.Minute
-			case "needs_user", "waiting_open", "ignored", "skipped":
+			case "needs_user", "waiting_open", "waiting_agent", "ignored", "skipped":
 				repeat = prev.Reason == e.Reason && prev.Error == e.Error && e.Time.Sub(seen[e.Key]) < histRepeatWindow
 			}
 			if repeat {
@@ -498,6 +498,16 @@ func histText(e histEntry, loc *time.Location) string {
 			s += " · next try planned for " + histClock(e.Next, ref)
 		}
 		return s
+	case "banked_available":
+		if why == "" {
+			return "💡 weekly limit · a banked reset is available · use it and Continuum resumes right after"
+		}
+		return "💡 weekly limit · a banked reset is available (" + why + ") · use it and Continuum resumes right after"
+	case "waiting_agent":
+		if why == "" {
+			why = "its agent is not open, and background resumes are off"
+		}
+		return "… held · " + why + " · it continues once you open it (or `continuum resume-now`)"
 	case "waiting_open":
 		if strings.Contains(why, "out-of-date copy") {
 			return "… waiting · " + why + "; Continuum won't type into it"

@@ -292,6 +292,11 @@ func cmdDoctor() int {
 	} else {
 		warn("keep_awake_hours is 0: a sleeping computer will not resume anything until it wakes")
 	}
+	if cfg.BackgroundResumesAllowed() {
+		ok("background resumes are on: a closed session is continued with the agent's own command even with nothing open (`continuum background off` to wait for the agent)")
+	} else {
+		ok("a closed session is continued only while its agent is open (its CLI or desktop app); otherwise the resume waits: `continuum background on` to continue in the background")
+	}
 	if cfg.CopiesAllowed() {
 		warn("allow_copies is on: the agent CLI may start a second copy of a session that is still open")
 	} else {

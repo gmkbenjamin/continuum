@@ -504,6 +504,17 @@ func (d *Daemon) limitEvent(ev core.Event, sess *store.Session) {
 		LimitAt:         ev.At, CreatedAt: now, UpdatedAt: now, Attempts: attempts,
 		State: core.StatePending, Sources: []string{ev.Source}, Hit: ev.Hit, LimitID: ev.LimitID,
 	}
+	if ev.Kind == core.KindUsageLimit {
+		nj.BankedHint = ev.BankedHint
+		if j != nil && j.Kind == core.KindUsageLimit && !j.BankedPromptedAt.IsZero() && sameReset(j.ResetAt, nj.ResetAt) {
+			// The same limit, hit again by the next message: the user was
+			// already told of the banked reset for it.
+			nj.BankedPromptedAt = j.BankedPromptedAt
+			if nj.BankedHint == "" {
+				nj.BankedHint = j.BankedHint
+			}
+		}
+	}
 	nj.RetryResetUnconfirmed = attempts >= d.Rules.Defaults.MaxAttempts &&
 		d.awaitingRetryReset(j, ev.Kind, ev.At, ev.ResetAt)
 	if nj.Model == "" {
@@ -596,6 +607,7 @@ func (d *Daemon) limitEvent(ev core.Event, sess *store.Session) {
 		d.debugf("%s: scheduled from %s (hit=%q reset_known=%v message=%q)", nj.Key, ev.Source, nj.Hit, nj.ResetKnown, firstLine(nj.Message))
 		if nj.Kind == core.KindUsageLimit {
 			d.notify(nj, "Paused until reset", "Will continue at "+nj.DueAt.In(d.Local).Format("Mon 3:04 PM"))
+			d.offerBankedReset(nj)
 		}
 	}
 }
@@ -749,6 +761,15 @@ func (d *Daemon) merge(j *core.Job, ev core.Event) {
 	if resetUpgraded || j.DueAt.IsZero() || (wasScreenOnly && evAuthoritative) ||
 		(j.Attempts == 0 && !j.WaitingOpen && j.StaleCopyPID == 0) {
 		d.reschedule(j)
+	}
+	if ev.Kind == core.KindUsageLimit && j.Kind == core.KindUsageLimit {
+		// The screen may show a banked reset the hook or transcript that
+		// reported this limit first says nothing of.
+		if ev.BankedHint != "" {
+			d.noteBankedReset(j, ev.BankedHint)
+		} else {
+			d.offerBankedReset(j) // its reset time may only be known now
+		}
 	}
 	d.debugf("%s: merged %s from %s (reset_known=%v due=%s)", j.Key, ev.Kind, ev.Source, j.ResetKnown, j.DueAt.Format(time.RFC3339))
 }

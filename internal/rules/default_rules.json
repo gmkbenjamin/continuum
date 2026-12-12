@@ -85,8 +85,10 @@
         "requires_help": ["agents"],
         "registry_dir": "{claude_home}/sessions",
         "busy_states": ["busy", "working", "running", "active", "streaming"],
-        "background_kinds": ["background", "bg"]
+        "background_kinds": ["background", "bg"],
+        "process_exclude_args": ["--print", "-p", "--bg", "agents", "logs", "mcp", "doctor", "install", "update", "auth", "gateway", "plugin", "plugins", "respawn", "rm", "purge", "setup-token", "--version", "-v", "--help", "-h"]
       },
+      "_process_exclude_args": "Claude processes nobody types into (print mode, background launches, maintenance subcommands). They don't count as Claude being open when Claude's own session list is unavailable.",
       "wrap": {
         "passthrough_flags": ["-p", "--print", "-v", "--version", "-h", "--help", "--bg", "--background", "--cloud", "--desktop", "--teleport"],
         "passthrough_subcommands": ["agents", "attach", "auth", "auto-mode", "config", "doctor", "gateway", "import", "install", "logs", "mcp", "migrate-installer", "plugin", "plugins", "purge", "respawn", "rm", "setup-token", "stop", "kill", "ultrareview", "update", "upgrade"]
@@ -109,6 +111,9 @@
       "native_gave_up_patterns": ["(?i)will\\s+not\\s+resume\\s+on\\s+its\\s+own", "(?i)did\\s+not\\s+resume\\s+on\\s+its\\s+own", "(?i)continue\\s+cancelled"],
       "limit_reset_patterns": ["(?i)\\breset\\s+used\\b"],
       "_limit_reset_patterns": "Claude Code's /limit-reset prints this when a banked reset is used. Only the command's own output counts, never a prompt or a reply.",
+      "banked_reset_patterns": ["(?i)(?:^|[·•∙|│⎿]\\s)\\s*(/limit-reset\\s+to\\s+use\\s+your\\s+\\S[^\\n]{0,100})", "(?i)(?:^|[·•∙|│⎿]\\s)\\s*(/limit-reset\\s+\\S{1,3}\\s+[^\\n]{1,60}first\\s+expires[^\\n]{0,40})"],
+      "banked_reset_how": "run /limit-reset in Claude Code, or use it in claude.ai Settings > Usage",
+      "_banked_reset_patterns": "At a limit, Claude Code shows \"/limit-reset to use your <reset> · N left · use by <date>\" (or \"/limit-reset · <resets held> · first expires <date>\") when the account holds a banked reset. \"/limit-reset to reset your 5-hour limit now\" is the weekly 5-hour refill, not a banked reset, and is not matched.",
       "never_resume_patterns": ["(?i)credit\\s+balance\\s+is\\s+too\\s+low", "(?i)out\\s+of\\s+usage\\s+credits", "(?i)spend\\s+limit", "(?i)add\\s+funds", "(?i)authentication_failed", "(?i)billing_error", "(?i)please\\s+run\\s+/login"],
       "ui_markers": ["(?i)esc to (?:cancel|interrupt)", "(?i)\\? for shortcuts", "(?i)/rate-limit-options", "╭", "❯"],
       "native_commands": [
@@ -135,7 +140,7 @@
       "_desktop_apps": "The Codex app runs threads on the local Codex app server. codex queue delivers to that same server, so it reaches a thread the app has open (reaches_desktop).",
       "live_sessions": {
         "scan_processes": true,
-        "process_exclude_args": ["app-server", "exec", "queue", "mcp", "mcp-server", "login", "logout", "completion", "apply", "sandbox", "debug", "cloud", "features", "--version", "--help", "codex-code-mode-host"]
+        "process_exclude_args": ["app-server", "exec", "queue", "mcp", "mcp-server", "login", "logout", "completion", "apply", "sandbox", "debug", "cloud", "features", "--version", "--help", "codex-code-mode-host", "codex-linux-sandbox", "codex-windows-sandbox", "codex-responses-api-proxy"]
       },
       "wrap": {
         "passthrough_flags": ["-V", "--version", "-h", "--help"],
@@ -153,6 +158,8 @@
       ],
       "native_wait_patterns": [],
       "native_gave_up_patterns": [],
+      "banked_reset_how": "use it from the usage summary in the Codex app or ChatGPT",
+      "_banked_reset_how": "Codex reports banked reset credits with the account's limits (account/rateLimits/read: rateLimitResetCredits), so no screen pattern is needed.",
       "never_resume_patterns": ["(?i)credit\\s+balance\\s+is\\s+too\\s+low", "(?i)out\\s+of\\s+credits", "(?i)spend\\s+cap", "(?i)request\\s+a\\s+limit\\s+increase", "(?i)send\\s+a\\s+request\\s+to\\s+your\\s+admin"],
       "ui_markers": ["(?i)esc to interrupt", "(?i)context left", "›", "▌"],
       "native_commands": [
@@ -209,6 +216,8 @@
     "opencode": {
       "display_name": "opencode",
       "homepage": "https://opencode.ai",
+      "open_app_patterns": ["(?i)/OpenCode\\.app/Contents/MacOS/"],
+      "_open_app_patterns": "The OpenCode desktop app shows a server it runs itself; while it is open, opencode counts as open for its user (background_resumes). `opencode serve` alone does not.",
       "binary": "opencode",
       "process_names": ["opencode"],
       "process_arg_patterns": ["(?:^|[/\\\\])opencode(?:\\s|$)", "opencode-ai"],
@@ -249,7 +258,7 @@
       "ui_markers": ["(?i)esc\\s+to\\s+(?:interrupt|cancel)", "(?i)shift\\+tab", "(?i)grok\\s+build"],
       "wrap": {"passthrough_flags": ["-V", "-h", "-p", "-v", "--help", "--single", "--version", "--prompt-file", "--prompt-json", "--output-format"], "passthrough_subcommands": ["agent", "clone", "completions", "doctor", "du", "disk-usage", "export", "help", "inspect", "leader", "login", "logout", "mcp", "memory", "models", "plugin", "sessions", "setup", "trace", "update", "usage", "version", "v", "worker", "worktree", "wrap"]},
       "_live_sessions": "Grok Build lists its open sessions (session_id, pid, cwd) in active_sessions.json.",
-      "live_sessions": {"registry_file": "{grok_home}/active_sessions.json", "scan_processes": true, "process_exclude_args": ["agent", "leader", "worker", "mcp", "doctor", "sessions", "usage", "update", "host-server"]},
+      "live_sessions": {"registry_file": "{grok_home}/active_sessions.json", "scan_processes": true, "process_exclude_args": ["agent", "leader", "worker", "mcp", "doctor", "sessions", "usage", "update", "host-server"], "unattended_args": ["--single", "-p", "--prompt-file", "--prompt-json"], "_unattended_args": "A one-shot run (the kind grok-headless-resume starts) is not Grok open for its user: it must not release other held resumes."},
       "native_commands": [
         {"name": "grok-headless-resume", "when": "stopped", "requires_help": ["--resume", "--single"], "args": ["{bin}", "--resume", "{session}", "--single", "{prompt}"], "cwd": "{cwd}", "detach": true}
       ]
@@ -349,6 +358,9 @@
       "homepage": "https://antigravity.google",
       "binary": "agy",
       "process_names": ["agy"],
+      "banked_reset_patterns": ["(?i)\\b[1-9]\\d*\\s+banked\\s+[a-z ]{1,24}?\\s+available(?:\\s+\\([^)\\n]{1,40}\\))?", "(?i)^\\s*\\S{0,2}\\s*\\d\\.\\s+(use\\s+banked\\s+reset\\s+&\\s+retry(?:\\s+\\(uses\\s+\\d+\\s+of\\s+\\d+\\))?)"],
+      "banked_reset_how": "choose \"Use banked reset & retry\" in Antigravity, or open /usage there",
+      "_banked_reset_patterns": "At a limit, the Antigravity CLI shows \"<limit> reached   N banked resets available (<expiry>)\" and offers \"Use banked reset & retry (uses 1 of N)\" when the account holds one.",
       "session_env": ["ANTIGRAVITY_CONVERSATION_ID"],
       "_hook_requires_cli": "Antigravity CLI, Antigravity 2.0 and the Antigravity IDE all read ~/.gemini/config/hooks.json; only CLI runs count.",
       "hook_requires_cli": true,

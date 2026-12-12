@@ -202,6 +202,18 @@ func (d *Daemon) runJob(j *core.Job) {
 	}
 
 	h := d.Rules.Harness(j.Harness)
+	stillClosed := st != nil && st.Checked && !st.Open
+	if j.WaitingAgent && !d.Config.BackgroundResumesAllowed() && !j.BackgroundOK && (stillClosed || st == nil && j.Location == nil) {
+		// Held because the agent was not open anywhere, and the session is
+		// still closed: ask only whether the agent is open now, rather than
+		// walking every route each minute. A session that was reopened (or
+		// one in a pane, where that can't be looked up) goes on to its
+		// routes below, whatever the answer.
+		if d.agentKnownClosed(j.Harness, d.Now(), 20*time.Second) {
+			d.holdForAgent(j, h, d.Now())
+			return
+		}
+	}
 	msgs, err := messages.Load(d.Paths)
 	if err != nil {
 		d.warnf("messages.json unreadable, using the default messages: %v", err)
@@ -213,6 +225,7 @@ func (d *Daemon) runJob(j *core.Job) {
 	opts := deliver.Options{
 		Rules: d.Rules, Paths: d.Paths, Config: d.Config, Prompt: prompt,
 		DryRun: d.Config.DryRun, Strategies: strategies, Log: d.debugf, Live: st,
+		AgentRunning: d.AgentRunningFn,
 	}
 	d.debugf("%s: delivering through %s (location %s)", j.Key, strings.Join(strategies, " → "), j.Location.String())
 	started := j.DeliveringAt
@@ -237,6 +250,11 @@ func (d *Daemon) runJob(j *core.Job) {
 		markJobNeedsUser(j, err.Error(), true, now)
 		d.history("needs_user", j, map[string]any{"error": err.Error()})
 		d.notify(j, "Resume needs attention", err.Error())
+		return
+	}
+	if err != nil && errors.Is(err, deliver.ErrAgentNotRunning) {
+		d.debugf("%s: %v", j.Key, err)
+		d.holdForAgent(j, h, now)
 		return
 	}
 	if err != nil && errors.Is(err, deliver.ErrStillOpen) && directoryGuess(st) && !d.sameSessionProcess(j, st) {
@@ -544,6 +562,42 @@ func waitingSince(j *core.Job) time.Time {
 		return j.ResetAt
 	}
 	return j.LimitAt
+}
+
+// holdForAgent keeps a resume waiting because the agent is not open anywhere
+// (no CLI in a terminal, no desktop app) and background resumes are off:
+// nothing was run. It continues as soon as the agent is open again. Like a
+// session held open elsewhere, the wait is bounded by time, not attempts,
+// and does not keep the computer awake.
+func (d *Daemon) holdForAgent(j *core.Job, h *rules.Harness, now time.Time) {
+	name := h.DisplayName
+	reason := name + " is not open, and background resumes are off"
+	if markJobWaitingAgent(j, reason, now) {
+		d.history("waiting_agent", j, map[string]any{"error": reason})
+		d.notify(j, "Limit reset", name+" isn't open, so Continuum is holding this resume. Open "+name+" and it continues by itself, or run `continuum resume-now` to continue it in the background now. `continuum background on` always resumes in the background.")
+		d.logf("⏳ %s · held: %s; it continues once %s is open (or run `continuum resume-now`)", d.describe(j), reason, name)
+	}
+	if now.Sub(waitingSince(j)) > 24*time.Hour {
+		markJobNeedsUser(j, name+" was not opened within 24 hours of the reset, and background resumes are off", false, now)
+		d.history("needs_user", j, nil)
+		d.notify(j, "Resume needs you", name+" was not opened within 24 hours of the reset. Continue it yourself, or run `continuum resume-now`.")
+		return
+	}
+	j.DueAt = now.Add(time.Minute)
+}
+
+// agentRunning reports whether the agent is open anywhere right now: its CLI
+// in a terminal or its desktop app.
+func (d *Daemon) agentRunning(h *rules.Harness) (what string, running, checked bool) {
+	if h == nil {
+		return "", false, false
+	}
+	f := d.liveFinder
+	if f == nil {
+		f = live.Default()
+	}
+	bin, _ := deliver.Binary(d.Config, h)
+	return f.AgentRunning(h, live.Query{Bin: bin, Homes: d.homes()})
 }
 
 // resumesClosed: the agent has its own command to continue a closed session,

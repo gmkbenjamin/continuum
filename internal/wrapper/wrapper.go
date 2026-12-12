@@ -696,6 +696,8 @@ func Run(o Options) (int, error) {
 				ev.Kind = core.KindNeverResume
 			}
 			if ev.Kind == core.KindUsageLimit {
+				// A banked reset the agent offers next to the limit.
+				ev.BankedHint = h.BankedResetHint(neverText)
 				if t, ok := resettime.Parse(m.Text, now, time.Local); ok {
 					ev.ResetAt = t
 				}

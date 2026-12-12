@@ -381,9 +381,13 @@ func (d *Daemon) scanPanes() {
 			continue
 		}
 		d.paneSeen[key] = limit
+		banked := ""
+		if limit.kind == core.KindUsageLimit {
+			banked = h.BankedResetHint(tailText)
+		}
 		d.Handle(core.Event{
 			Harness: h.Name, Kind: limit.kind, Message: m.Text, At: at, ResetAt: limit.resetAt,
-			Source: "pane-scan", Location: p.Location, Hit: m.Hit,
+			Source: "pane-scan", Location: p.Location, Hit: m.Hit, BankedHint: banked,
 		})
 	}
 }

@@ -550,6 +550,35 @@ func (d *Daemon) keepAwake() {
 	}
 }
 
+// agentClosedForAwake: the agent is known not to be open anywhere. The answer
+// is kept for two minutes: this is asked on every pass.
+func (d *Daemon) agentClosedForAwake(harness string, now time.Time) bool {
+	return d.agentKnownClosed(harness, now, 2*time.Minute)
+}
+
+// agentKnownClosed: the agent was looked for and is not open anywhere. An
+// answer no older than maxAge is reused, so several held resumes of one
+// agent cost one look.
+func (d *Daemon) agentKnownClosed(harness string, now time.Time, maxAge time.Duration) bool {
+	if d.AgentRunningFn == nil {
+		return false
+	}
+	if c, ok := d.agentOpenSeen[harness]; ok && now.Sub(c.at) < maxAge && !now.Before(c.at) {
+		return c.closed
+	}
+	_, running, checked := d.AgentRunningFn(d.Rules.Harness(harness))
+	if d.agentOpenSeen == nil {
+		d.agentOpenSeen = map[string]agentOpenAnswer{}
+	}
+	d.agentOpenSeen[harness] = agentOpenAnswer{at: now, closed: checked && !running}
+	return checked && !running
+}
+
+type agentOpenAnswer struct {
+	at     time.Time
+	closed bool
+}
+
 func (d *Daemon) wantAwake() (bool, string) {
 	horizon := d.Config.KeepAwake()
 	if horizon <= 0 || d.Config.DryRun || d.settingsUnreadable || !d.Config.IsEnabled() {
@@ -566,9 +595,16 @@ func (d *Daemon) wantAwake() (bool, string) {
 			// is at the computer anyway: no reason to keep it awake. Same for
 			// a closed session whose agent has no headless resume command.
 			if j.DueAt.Sub(now) <= horizon && !j.WaitingOpen {
-				if !d.resumesClosed(j.Harness) {
-					sess := d.Sessions[store.SessionKey(j.Harness, j.SessionID)]
-					if d.sessionClosed(j, sess, nil) {
+				sess := d.Sessions[store.SessionKey(j.Harness, j.SessionID)]
+				if d.sessionClosed(j, sess, nil) {
+					if !d.resumesClosed(j.Harness) {
+						continue
+					}
+					// Nor for a closed session whose agent is not open anywhere
+					// while background resumes are off: that resume waits for
+					// the agent to be opened. An open session is typed into
+					// whatever else runs, so it is never skipped here.
+					if !d.Config.BackgroundResumesAllowed() && !j.BackgroundOK && d.agentClosedForAwake(j.Harness, now) {
 						continue
 					}
 				}

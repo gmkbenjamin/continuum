@@ -42,6 +42,9 @@ type Options struct {
 	// Live is what is known about whether the session is open right now. Nil
 	// means unknown: then only the hook-recorded pid is used.
 	Live *live.State
+	// AgentRunning reports whether the agent is open anywhere (its CLI or its
+	// desktop app). Nil: the process table and the agent's own list are asked.
+	AgentRunning func(h *rules.Harness) (what string, running, checked bool)
 }
 
 // ErrStillOpen means the session is open somewhere Continuum cannot type
@@ -61,6 +64,11 @@ var ErrNoRoute = errors.New("no delivery route reached the session")
 var ErrQueued = errors.New("the prompt is queued in Codex and will run when you reopen the session")
 
 var ErrCodexBusy = errors.New("the Codex thread already has an active turn")
+
+// ErrAgentNotRunning means the agent is not open anywhere (no CLI in a
+// terminal, no desktop app) and background resumes are off, so its own
+// command was not run: nobody would see the session work.
+var ErrAgentNotRunning = errors.New("background resumes are off")
 
 // ErrUnconfirmed stops fallback delivery when a prompt may already have arrived.
 var ErrUnconfirmed = errors.New("the resume could not be confirmed")
@@ -83,7 +91,7 @@ func (o Options) logf(format string, args ...any) {
 func Deliver(o Options, job *core.Job) (Result, error) {
 	h := o.Rules.Harness(job.Harness)
 	var errs []string
-	stillOpen := false
+	stillOpen, notRunning := false, false
 	permanent := true // every route that applied failed for good
 	for _, s := range o.Strategies {
 		var res Result
@@ -126,6 +134,9 @@ func Deliver(o Options, job *core.Job) (Result, error) {
 		if errors.Is(err, ErrStillOpen) {
 			stillOpen = true
 		}
+		if errors.Is(err, ErrAgentNotRunning) {
+			notRunning = true
+		}
 		if !errors.Is(err, errSkip) {
 			errs = append(errs, s+": "+err.Error())
 			if !errors.Is(err, errPermanent) {
@@ -140,6 +151,9 @@ func Deliver(o Options, job *core.Job) (Result, error) {
 			return Result{}, fmt.Errorf("%w; %w", ErrNoRoute, ErrGone)
 		}
 		return Result{}, ErrNoRoute
+	}
+	if notRunning {
+		return Result{}, fmt.Errorf("%w; %w (%s)", ErrNoRoute, ErrAgentNotRunning, strings.Join(errs, "; "))
 	}
 	if permanent && !stillOpen {
 		return Result{}, fmt.Errorf("%w; %w (%s)", ErrNoRoute, ErrGone, strings.Join(errs, "; "))
@@ -470,6 +484,42 @@ func sessionStopped(o Options, job *core.Job) (bool, string) {
 	return false, "cannot tell whether the session is still open"
 }
 
+// backgroundBlocked holds a resume that would run through the agent's own
+// command while the agent is not open anywhere: with background resumes off
+// (the default), a session only continues where someone can see it work.
+// A resume the user asked for (resume-now) always goes ahead.
+func backgroundBlocked(o Options, h *rules.Harness, job *core.Job) error {
+	if h == nil || o.Config.BackgroundResumesAllowed() || job != nil && job.BackgroundOK {
+		return nil
+	}
+	if o.Live != nil && o.Live.Checked && o.Live.Open {
+		return nil // the session itself is open somewhere: the agent is running
+	}
+	ask := o.AgentRunning
+	if ask == nil {
+		ask = func(h *rules.Harness) (string, bool, bool) { return SystemAgentRunning(o.Config, h) }
+	}
+	what, running, checked := ask(h)
+	if !checked {
+		o.logf("could not tell whether %s is open; not holding the resume for it", h.DisplayName)
+		return nil
+	}
+	if running {
+		o.logf("%s is open (%s): its own command may continue the session", h.DisplayName, what)
+		return nil
+	}
+	return fmt.Errorf("%s is not open in a terminal or its desktop app, and %w", h.DisplayName, ErrAgentNotRunning)
+}
+
+// SystemAgentRunning asks this computer whether the agent is open anywhere:
+// its CLI in a terminal or its desktop app. Tests replace it.
+var SystemAgentRunning = func(c core.Config, h *rules.Harness) (what string, running, checked bool) {
+	f := live.Default()
+	f.Procs, f.Alive = Procs.List, Procs.Alive
+	bin, _ := Binary(c, h)
+	return f.AgentRunning(h, live.Query{Bin: bin, Homes: c.Homes()})
+}
+
 func viaNative(o Options, h *rules.Harness, job *core.Job) (Result, error) {
 	drv := nativeDriverFor(h.Name)
 	if res, handled, err := drv.PreCommand(o, job); handled {
@@ -512,6 +562,12 @@ func viaNative(o Options, h *rules.Harness, job *core.Job) (Result, error) {
 		if ok, why := Supported(bin, nc); !ok {
 			reasons = append(reasons, nc.Name+": "+why)
 			continue
+		}
+		if nc.UsedWhen() == "stopped" {
+			// The session is closed: this command would run it unattended.
+			if err := backgroundBlocked(o, h, job); err != nil {
+				return Result{}, err
+			}
 		}
 		short := ""
 		if o.Live != nil && o.Live.Session != nil {
@@ -592,6 +648,9 @@ func viaOpenCode(o Options, job *core.Job) (Result, error) {
 	client, err := opencode.New(o.Config.OpenCodeServer)
 	if err != nil || job.Location.Socket != client.Endpoint() || job.Location.Target != job.SessionID {
 		return Result{}, fmt.Errorf("%w: configured OpenCode server or target changed", opencode.ErrChanged)
+	}
+	if err := backgroundBlocked(o, o.Rules.Harness(job.Harness), job); err != nil {
+		return Result{}, err
 	}
 	if o.DryRun {
 		return Result{Via: opencode.LocationKind, Detail: "dry run: would send to the OpenCode session"}, nil

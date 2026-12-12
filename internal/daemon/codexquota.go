@@ -54,6 +54,20 @@ type codexQuotaSnapshot struct {
 	Allowed   *bool                       `json:"ordinaryUsageAllowed"`
 	Legacy    codexQuotaBucket            `json:"rateLimits"`
 	Buckets   map[string]codexQuotaBucket `json:"rateLimitsByLimitId"`
+	// ResetCredits: banked resets the account holds (null on older Codex).
+	ResetCredits *codexResetCredits `json:"rateLimitResetCredits"`
+}
+
+// codexResetCredits is Codex's summary of the account's banked resets.
+// Credits is nil when only the count is known; the backend may cap the list.
+type codexResetCredits struct {
+	AvailableCount int64               `json:"availableCount"`
+	Credits        *[]codexResetCredit `json:"credits"`
+}
+
+type codexResetCredit struct {
+	Status    string `json:"status"`
+	ExpiresAt *int64 `json:"expiresAt"`
 }
 
 type codexQuotaPoll struct {
@@ -142,8 +156,15 @@ func (d *Daemon) observeCodexQuota(snapshot codexQuotaSnapshot, home string, req
 			if binding := snapshot.matchBlocked(j, accountHash); binding != nil {
 				j.CodexQuota = binding
 				d.dirty = true
+				// This account is the one blocked: a banked reset it holds
+				// would lift this limit.
+				d.noteBankedReset(j, codexBankedHint(snapshot.ResetCredits, now, d.Local))
 			}
 			continue
+		}
+		if binding.AccountHash == accountHash {
+			// A reset granted while the session waits is offered too.
+			d.noteBankedReset(j, codexBankedHint(snapshot.ResetCredits, now, d.Local))
 		}
 		bucket, ok := snapshot.Buckets[binding.LimitID]
 		if ok && binding.AccountHash == accountHash && *snapshot.Allowed && bucket.Reached == "" && !bucket.SpendControlReached &&

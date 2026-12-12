@@ -677,6 +677,9 @@ func isAgentProcess(h *rules.Harness, p proc.Process) bool {
 	if !named && !h.MatchesCommandLine(p.Line) {
 		return false
 	}
+	if h.LiveSessions == nil {
+		return true
+	}
 	for _, a := range p.Args[1:] {
 		for _, x := range h.LiveSessions.ProcessExcludeArgs {
 			if a == x || filepath.Base(a) == x {
@@ -690,6 +693,158 @@ func isAgentProcess(h *rules.Harness, p proc.Process) bool {
 		}
 	}
 	return true
+}
+
+// AgentRunning reports whether the agent is open for its user right now: its
+// CLI in a terminal, or its desktop app. Helpers and unattended runs (an app
+// server, exec or print mode, the agent's own background service) don't
+// count: nobody is looking at those. what names what was found. checked is
+// false when nothing could be inspected, so running is not an answer.
+func (f *Finder) AgentRunning(h *rules.Harness, q Query) (what string, running, checked bool) {
+	if h == nil {
+		return "", false, false
+	}
+	var procs []proc.Process
+	procsOK := false
+	if f.Procs != nil {
+		if ps, err := f.Procs(); err == nil {
+			procs, procsOK = ps, true
+		}
+	}
+	if procsOK {
+		for i := range h.DesktopApps {
+			for _, p := range procs {
+				// Where the app and the CLI share a program name
+				// (codex.exe), a helper of the CLI is not the app.
+				if h.DesktopApps[i].MatchesProcess(p.Line) && !unattendedProcess(h, p) {
+					return h.DesktopApps[i].Name, true, true
+				}
+			}
+		}
+		for _, p := range procs {
+			if h.MatchesOpenApp(p.Line) {
+				return h.DisplayName + " app (pid " + strconv.Itoa(p.PID) + ")", true, true
+			}
+		}
+	}
+	// The agent's own list of open sessions names real, attended sessions.
+	ls := h.LiveSessions
+	listed := false
+	if ls != nil {
+		if list, ok := f.List(h, q); ok {
+			listed = true
+			for _, s := range list {
+				if s.PID <= 0 || contains(ls.BackgroundKinds, s.Kind) || h.IgnoredEntrypoint(s.Entrypoint) {
+					continue
+				}
+				if f.Alive != nil && !f.Alive(s.PID) {
+					continue
+				}
+				return h.DisplayName + " (pid " + strconv.Itoa(s.PID) + ")", true, true
+			}
+		}
+	}
+	if listed && !ls.ScanProcesses {
+		return "", false, true
+	}
+	if !procsOK {
+		return "", false, listed
+	}
+	self := os.Getpid()
+	for _, p := range procs {
+		if p.PID == self || appBundleProcess(p) {
+			continue
+		}
+		if _, ok := agentProgram(h, p); ok && !unattendedProcess(h, p) {
+			return h.DisplayName + " (pid " + strconv.Itoa(p.PID) + ")", true, true
+		}
+	}
+	return "", false, true
+}
+
+// agentProgram: p runs the agent's program, or a script of its name under an
+// interpreter. first is the index of its first argument.
+func agentProgram(h *rules.Harness, p proc.Process) (first int, ok bool) {
+	for i, a := range p.Args {
+		if i > 1 {
+			break // the program, or the script an interpreter runs
+		}
+		base := filepath.Base(strings.ReplaceAll(a, `\`, "/"))
+		base = strings.TrimSuffix(strings.TrimSuffix(base, ".exe"), ".js")
+		if h.IsHarnessProcess(base) {
+			return i + 1, true
+		}
+	}
+	if len(p.Args) > 0 && h.MatchesCommandLine(p.Line) {
+		return 1, true
+	}
+	return 0, false
+}
+
+// unattendedProcess: p is the agent's program running something nobody is
+// looking at: a helper program, subcommand or flag its rules list
+// (codex-linux-sandbox, app-server, exec, --print). A subcommand is looked
+// for where one can stand, before the first plain word, since the words
+// after that are a prompt ("codex fix the debug build"). A word that follows
+// a flag may be that flag's value, so the word after it is checked too.
+func unattendedProcess(h *rules.Harness, p proc.Process) bool {
+	first, ok := agentProgram(h, p)
+	if !ok {
+		return false
+	}
+	prog := strings.ToLower(filepath.Base(strings.ReplaceAll(p.Args[first-1], `\`, "/")))
+	prog = strings.TrimSuffix(strings.TrimSuffix(prog, ".exe"), ".js")
+	if h.LiveSessions == nil {
+		return false
+	}
+	ex := append(append([]string(nil), h.LiveSessions.ProcessExcludeArgs...), h.LiveSessions.UnattendedArgs...)
+	if contains(ex, prog) {
+		return true
+	}
+	words, afterFlag := true, false
+	for _, a := range p.Args[first:] {
+		if strings.HasPrefix(a, "-") {
+			name, _, _ := strings.Cut(a, "=")
+			if contains(ex, a) || contains(ex, name) {
+				return true
+			}
+			afterFlag = true
+			continue
+		}
+		if words {
+			if contains(ex, a) {
+				return true
+			}
+			words = afterFlag
+		}
+		afterFlag = false
+	}
+	return false
+}
+
+// appBundleProcess: the program is a macOS app's own executable
+// (/Applications/Grok Bot.app/Contents/MacOS/Grok Bot), not a CLI. An app
+// named like an agent is not that agent's CLI; the desktop apps an agent
+// does have are named in its rules.
+func appBundleProcess(p proc.Process) bool {
+	if i := strings.Index(p.Line, ".app/Contents/MacOS/"); i >= 0 && !strings.Contains(p.Line[:i], " -") {
+		return true
+	}
+	// A helper inside a bundle whose name has a space in it. The process
+	// list splits its path there, so its first word ("/Applications/Grok")
+	// is not a program's name.
+	if len(p.Args) == 0 || !strings.HasPrefix(p.Args[0], "/") || strings.Contains(p.Args[0], ".app/") {
+		return false
+	}
+	for _, a := range p.Args[1:] {
+		if strings.HasPrefix(a, "-") || strings.HasPrefix(a, "/") {
+			return false
+		}
+		if strings.Contains(a, ".app/Contents/") {
+			return true
+		}
+	}
+	return false
 }
 
 func fromMap(m map[string]any) Session {

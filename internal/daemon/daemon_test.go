@@ -16,6 +16,7 @@ import (
 	"github.com/continuum-dev/continuum/internal/live"
 	"github.com/continuum-dev/continuum/internal/mux"
 	"github.com/continuum-dev/continuum/internal/proc"
+	"github.com/continuum-dev/continuum/internal/rules"
 	"github.com/continuum-dev/continuum/internal/scope"
 	"github.com/continuum-dev/continuum/internal/store"
 )
@@ -56,6 +57,8 @@ func setup(t *testing.T) *harnessT {
 	d.Log = nil
 	d.NotifyFn = nil
 	d.LiveFn = func(j *core.Job) *live.State { return h.live }
+	// Never read this computer's processes: the agents count as open.
+	d.AgentRunningFn = func(*rules.Harness) (string, bool, bool) { return "test", true, true }
 	d.PaneSessionFn = func(*core.Location) paneProcess { return paneProcess{} }
 	d.Awake = nil
 	d.DeliverFn = func(o deliver.Options, j *core.Job) (deliver.Result, error) {

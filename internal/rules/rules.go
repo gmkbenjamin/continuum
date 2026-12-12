@@ -126,8 +126,12 @@ type LiveSessions struct {
 	// Process scan: processes named like the agent, minus helper processes.
 	ScanProcesses      bool     `json:"scan_processes"`
 	ProcessExcludeArgs []string `json:"process_exclude_args"`
-	BusyStates         []string `json:"busy_states"`
-	BackgroundKinds    []string `json:"background_kinds"`
+	// UnattendedArgs: more flags and subcommands of runs nobody is looking
+	// at (a one-shot prompt). Such a run is still a process of the agent,
+	// but it does not make the agent open for its user.
+	UnattendedArgs  []string `json:"unattended_args"`
+	BusyStates      []string `json:"busy_states"`
+	BackgroundKinds []string `json:"background_kinds"`
 }
 
 // Wrap decides which invocations `continuum run --auto` wraps. Everything
@@ -221,6 +225,12 @@ type Harness struct {
 	// used in it (Claude Code's /limit-reset: "Reset used · 1 left"). The
 	// account's limits are then back early, so its waiting sessions go on.
 	LimitResetPatterns []string `json:"limit_reset_patterns"`
+	// BankedResetPatterns match what the agent shows at a limit when the
+	// account holds a banked reset it could spend to lift the limit now
+	// (Claude Code: "/limit-reset to use your ..."; Antigravity: "1 banked
+	// reset available"). BankedResetHow says where to spend one.
+	BankedResetPatterns []string `json:"banked_reset_patterns"`
+	BankedResetHow      string   `json:"banked_reset_how"`
 	// StopHookAnswers: a turn this agent's Stop hook reports as ended
 	// normally was answered by the model on the plan. An answer in one
 	// session after another's limit shows the limit is back early. For
@@ -241,6 +251,9 @@ type Harness struct {
 	Homepage  string `json:"homepage"`
 	// DesktopApps that can hold this agent's sessions.
 	DesktopApps []*DesktopApp `json:"desktop_apps"`
+	// OpenAppPatterns match the command line of other programs that mean the
+	// agent is open for its user (an app that only shows its server).
+	OpenAppPatterns []string `json:"open_app_patterns"`
 	// IgnoreEntrypoints match entrypoints of runs nobody types into (print
 	// mode, SDK scripts): Continuum never schedules a resume for them.
 	IgnoreEntrypoints []string `json:"ignore_entrypoints"`
@@ -273,6 +286,8 @@ type Harness struct {
 	HookRequiresCLI bool `json:"hook_requires_cli"`
 
 	nativeWait, nativeGaveUp, neverResume, uiMarkers, processRes, argRes, ignoreEntry, limitReset []*regexp.Regexp
+	bankedReset                                                                                   []*regexp.Regexp
+	openAppRes                                                                                    []*regexp.Regexp
 	commonMerged                                                                                  bool
 }
 
@@ -526,6 +541,9 @@ func (r *Rules) compile() error {
 		if h.limitReset, err = compileAll(h.LimitResetPatterns); err != nil {
 			return fmt.Errorf("harness %s: %w", name, err)
 		}
+		if h.bankedReset, err = compileAll(h.BankedResetPatterns); err != nil {
+			return fmt.Errorf("harness %s: %w", name, err)
+		}
 		if h.ignoreEntry, err = compileAll(h.IgnoreEntrypoints); err != nil {
 			return fmt.Errorf("harness %s: %w", name, err)
 		}
@@ -542,6 +560,9 @@ func (r *Rules) compile() error {
 			if a.procRes, err = compileAll(a.ProcessPatterns); err != nil {
 				return fmt.Errorf("harness %s desktop app %s: %w", name, a.Name, err)
 			}
+		}
+		if h.openAppRes, err = compileAll(h.OpenAppPatterns); err != nil {
+			return fmt.Errorf("harness %s: %w", name, err)
 		}
 	}
 	for name, a := range r.TerminalApps {
@@ -724,9 +745,50 @@ func (h *Harness) NeverResume(text string) bool {
 	return anyMatch(h.neverResume, cleaned)
 }
 func (h *Harness) LimitResetUsed(text string) bool { return h != nil && anyMatch(h.limitReset, text) }
-func (h *Harness) NativeWaiting(text string) bool  { return h != nil && anyMatch(h.nativeWait, text) }
-func (h *Harness) NativeGaveUp(text string) bool   { return h != nil && anyMatch(h.nativeGaveUp, text) }
-func (h *Harness) HasUIMarker(text string) bool    { return h != nil && anyMatch(h.uiMarkers, text) }
+
+// BankedResetHint returns what the agent's screen says about a banked reset
+// the account could spend now ("" when it says nothing). Lines the user
+// typed are never read: only the agent's own notice counts.
+func (h *Harness) BankedResetHint(screen string) string {
+	if h == nil || len(h.bankedReset) == 0 {
+		return ""
+	}
+	for _, line := range strings.Split(screen, "\n") {
+		// Not what the user typed (in an input box too), and not a line of
+		// the agent's reply, which may be about banked resets.
+		s := strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(line), "│|"))
+		if isUserInputLine(line) || isUserInputLine(s) || strings.HasPrefix(s, "⏺") || strings.HasPrefix(s, "●") {
+			continue
+		}
+		for _, re := range h.bankedReset {
+			// A pattern's first group, when it has one, is the notice itself.
+			m := re.FindStringSubmatch(line)
+			if m == nil {
+				continue
+			}
+			hit := m[0]
+			if len(m) > 1 && m[1] != "" {
+				hit = m[1]
+			}
+			if hit != "" {
+				hit = strings.Join(strings.Fields(hit), " ")
+				if r := []rune(hit); len(r) > 120 {
+					hit = string(r[:120])
+				}
+				return hit
+			}
+		}
+	}
+	return ""
+}
+
+// MatchesOpenApp reports whether a process command line is an app that shows
+// this agent to its user (OpenAppPatterns).
+func (h *Harness) MatchesOpenApp(line string) bool { return h != nil && anyMatch(h.openAppRes, line) }
+
+func (h *Harness) NativeWaiting(text string) bool { return h != nil && anyMatch(h.nativeWait, text) }
+func (h *Harness) NativeGaveUp(text string) bool  { return h != nil && anyMatch(h.nativeGaveUp, text) }
+func (h *Harness) HasUIMarker(text string) bool   { return h != nil && anyMatch(h.uiMarkers, text) }
 
 // HookHarness returns the agent whose hook variables are set in env (an
 // agent that runs another agent's hooks), or "".
