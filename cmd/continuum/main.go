@@ -142,6 +142,12 @@ func main() {
 		err = cmdDraft(args)
 	case "message", "messages", "msg":
 		err = cmdMessage(args)
+	case "send":
+		code, err = cmdSend(args)
+	case "sent":
+		code, err = cmdSent(args)
+	case "agent-send", "agent-messages":
+		err = cmdAgentSend(args)
 	case "scope":
 		err = cmdScope(args)
 	case "choose":
@@ -1051,6 +1057,10 @@ func helpFor(name string) {
 			err = cmdDisable([]string{"-h"})
 		case "enable":
 			err = cmdEnable([]string{"-h"})
+		case "send":
+			_, err = cmdSend([]string{"-h"})
+		case "sent":
+			_, err = cmdSent([]string{"-h"})
 		}
 		if errors.Is(err, errHelpShown) {
 			return

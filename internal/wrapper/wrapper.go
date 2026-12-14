@@ -24,6 +24,7 @@ import (
 	"github.com/continuum-dev/continuum/internal/resettime"
 	"github.com/continuum-dev/continuum/internal/rules"
 	"github.com/continuum-dev/continuum/internal/scope"
+	"github.com/continuum-dev/continuum/internal/sends"
 	"golang.org/x/term"
 )
 
@@ -35,6 +36,33 @@ var (
 )
 
 const draftClearTimeout = time.Second
+
+// For messages from `continuum send` (overridden in tests): the screen must
+// have been still this long before one is typed (the agent is idle), and
+// this long after it before the reply is read off the screen.
+var (
+	sendQuiet   = 1500 * time.Millisecond
+	replySettle = 2500 * time.Millisecond
+)
+
+// busyNote starts the note for a message that wasn't typed because the agent
+// is working: the sender tries again shortly.
+const busyNote = "busy: "
+
+// replyWatch is a message from `continuum send` whose reply the wrapper reads
+// off the screen once the turn has finished.
+type replyWatch struct {
+	id, head, tail string
+	since          time.Time
+	waiting        string // the menu or prompt last reported open
+	sawBusy        bool   // the agent was seen working on the turn
+	// The last reading of the reply, and whether the agent was working when
+	// the screen was last looked at: what is kept if the agent exits.
+	text     string
+	partial  bool
+	haveText bool
+	busy     bool
+}
 
 // ptyProcess is the per-OS pseudo-terminal child.
 type ptyProcess interface {
@@ -276,6 +304,23 @@ func Run(o Options) (int, error) {
 			}
 		}
 	}
+	// The message from `continuum send` whose reply is being read off the
+	// screen: only the delivery goroutine (and, once it ended, Run) uses it.
+	var watch *replyWatch
+	finishWith := func(text string, partial bool, errText string) {
+		_ = sends.WriteReply(p, watch.id, sends.Reply{Text: text, At: time.Now(), Source: sends.SourceScreen, Final: true, Partial: partial, Error: errText})
+		wlog.infof("send %s: read the reply off the screen (%d chars)", watch.id, len([]rune(text)))
+		watch = nil
+	}
+	// finishWatch reads the reply off the screen as it is: the turn is over.
+	finishWatch := func() {
+		mu.Lock()
+		var scr string
+		guard(func() { scr = screen.String() })
+		mu.Unlock()
+		text, partial, _ := sends.ScreenReply(scr, watch.head, watch.tail)
+		finishWith(text, partial, "")
+	}
 	// stdin -> child
 	go func() {
 		buf := make([]byte, 4096)
@@ -392,11 +437,24 @@ func Run(o Options) (int, error) {
 						}
 					}
 					cursor := draft.cursor
+					sinceOutput := time.Since(lastOutput)
+					var full string
+					guard(func() { full = screen.String() })
 					mu.Unlock()
 					basis = fmt.Sprintf("typed draft %d chars (typed since the last send: %v, uncertain: %v, mid-paste: %v); input box on screen: %v, showing %d chars; bracketed paste: %v; draft handling: %s",
 						len([]rune(saved)), hadInput, uncertain, incomplete, foundPrompt, len([]rune(screenDraft)), bracketedPaste, core.NormalizeDraftHandling(req.DraftMode))
 					if incomplete {
 						return "a paste or terminal response is still in progress", false
+					}
+					if req.Kind == deliver.KindSend {
+						// A message is typed only into an idle agent: Enter in the
+						// middle of a turn would queue it, or steer the turn.
+						if why := r.Busy(h, full); why != "" {
+							return busyNote + fmt.Sprintf("it is working on a turn (%q)", why), false
+						}
+						if sinceOutput < sendQuiet {
+							return busyNote + "its screen is still changing", false
+						}
 					}
 
 					dialog := r.BlockingDialog(tail)
@@ -408,6 +466,11 @@ func Run(o Options) (int, error) {
 					}
 					if dialog != "" {
 						return fmt.Sprintf("a menu or prompt is open (%q); not typing into it", dialog), false
+					}
+					if req.Kind == deliver.KindSend && watch != nil {
+						// Idle, with no menu open: the last message's turn is
+						// over. Its reply is read before this one scrolls it up.
+						finishWatch()
 					}
 					if uncertain {
 						// A wrapped or multiline screen capture cannot establish
@@ -576,28 +639,81 @@ func Run(o Options) (int, error) {
 					}
 					return "", true
 				}()
+				what := "resume"
+				if req.Kind == deliver.KindSend {
+					what = "send"
+				}
 				if note != "" {
 					// The daemon checks the note before acknowledging delivery.
 					suffix := ".rejected"
 					if attempted {
 						suffix = ".unconfirmed"
+					} else if rest, ok := strings.CutPrefix(note, busyNote); ok {
+						suffix, note = ".busy", rest
 					}
 					_ = os.WriteFile(filepath.Join(inbox, req.ID+suffix), []byte(note), 0o600)
 				}
+				if note == "" && req.Kind == deliver.KindSend && sends.ValidID(req.SendID) {
+					watch = &replyWatch{id: req.SendID, head: req.Head, tail: req.Tail, since: time.Now()}
+				}
 				switch {
+				case note == "" && what == "send":
+					wlog.infof("send %s: typed the message (%d chars)", req.ID, len([]rune(req.Text)))
 				case note == "":
 					wlog.infof("resume %s: typed the resume message (%d chars)", req.ID, len([]rune(req.Text)))
 				case attempted:
-					wlog.infof("resume %s: keys were sent but the result is unconfirmed: %s", req.ID, logNote(note))
+					wlog.infof("%s %s: keys were sent but the result is unconfirmed: %s", what, req.ID, logNote(note))
 				default:
-					wlog.infof("resume %s: declined, nothing typed: %s", req.ID, logNote(note))
+					wlog.infof("%s %s: declined, nothing typed: %s", what, req.ID, logNote(note))
 				}
 				if basis != "" {
-					wlog.debugf("resume %s: based on: %s", req.ID, basis)
+					wlog.debugf("%s %s: based on: %s", what, req.ID, basis)
 				}
 				os.Remove(claimed)
 				if attempted {
 					stalled = false
+				}
+			}
+			// The reply to a message from `continuum send`, once its turn is
+			// over: nothing says the agent is working, and the screen is still.
+			if watch != nil {
+				mu.Lock()
+				quiet := time.Since(lastOutput)
+				moved := lastOutput.After(watch.since)
+				var scr string
+				guard(func() { scr = screen.String() })
+				mu.Unlock()
+				busy := r.Busy(h, scr) != ""
+				watch.busy = busy
+				if busy {
+					watch.sawBusy = true
+				}
+				dialog := ""
+				if !busy {
+					dialog = r.BlockingDialog(scr)
+				}
+				// Without the message's echo on screen, only once the agent was
+				// seen working (or has been still for a while): an agent that
+				// shows nothing while it thinks hasn't answered yet.
+				text, partial, ok := sends.ScreenReply(scr, watch.head, watch.tail)
+				ok = ok && moved && dialog == "" && (!partial || watch.sawBusy || quiet >= 4*replySettle)
+				if ok && !busy {
+					watch.text, watch.partial, watch.haveText = text, partial, true
+				}
+				// A prompt submitted meanwhile (Enter on an approval, a message
+				// queued for later) doesn't end the turn: the screen does, once
+				// nothing says the agent is working and it is still.
+				switch {
+				case time.Since(watch.since) > sends.Keep:
+					watch = nil
+				case !moved || quiet < replySettle || busy:
+				case dialog != "":
+					if dialog != watch.waiting {
+						watch.waiting = dialog
+						_ = sends.WriteReply(p, watch.id, sends.Reply{At: time.Now(), Source: sends.SourceScreen, Waiting: dialog})
+					}
+				case ok:
+					finishWith(text, partial, "")
 				}
 			}
 			// Old copies of a stale message that scrolled away are forgotten
@@ -730,6 +846,25 @@ func Run(o Options) (int, error) {
 	}
 	close(stop)
 	wg.Wait()
+	if watch != nil {
+		// It answered, then quit: the reply as last seen while it waited for
+		// input (what it printed on the way out isn't part of it), or the
+		// last screen, when it quit as soon as it answered.
+		mu.Lock()
+		var scr string
+		guard(func() { scr = screen.String() })
+		moved := lastOutput.After(watch.since)
+		mu.Unlock()
+		text, partial, ok := sends.ScreenReply(scr, watch.head, watch.tail)
+		switch {
+		case watch.haveText && !watch.busy:
+			finishWith(watch.text, watch.partial, "")
+		case ok && moved && r.Busy(h, scr) == "" && r.BlockingDialog(scr) == "" && (!partial || watch.sawBusy):
+			finishWith(text, partial, "")
+		default:
+			finishWith("", false, fmt.Sprintf("%s exited before it finished", filepath.Base(o.Argv[0])))
+		}
+	}
 	wlog.debugf("%s exited with code %d after %s", filepath.Base(o.Argv[0]), code, time.Since(started).Round(time.Second))
 	_ = core.SpoolEvent(p, core.Event{
 		Harness:  harness,

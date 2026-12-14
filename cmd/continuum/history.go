@@ -32,7 +32,10 @@ type histEntry struct {
 	ResetKnown, HasMessage             bool
 	Attempt                            int
 	From                               string
-	raw                                string
+	// Sender: the agent session that sent a message (`continuum send`);
+	// empty when a person did.
+	Sender string
+	raw    string
 }
 
 func parseHistLine(line string) (histEntry, bool) {
@@ -45,7 +48,7 @@ func parseHistLine(line string) (histEntry, bool) {
 	e := histEntry{
 		Time: at("time"), Action: str("action"), Key: str("key"), Harness: str("harness"),
 		Session: str("session"), Cwd: str("cwd"), Kind: str("kind"), Source: str("source"),
-		Reason: str("reason"), Error: str("error"), Via: str("via"), From: str("from"),
+		Reason: str("reason"), Error: str("error"), Via: str("via"), From: str("from"), Sender: str("sender"),
 		Due: at("due"), ResetAt: at("reset_at"), WasDue: at("was_due"), Next: at("next"),
 		HasMessage: str("message") != "", raw: line,
 	}
@@ -528,6 +531,21 @@ func histText(e histEntry, loc *time.Location) string {
 		return "· now known as this conversation"
 	case "recover":
 		return "↻ retrying a resume an older Continuum marked as done"
+	case "sent", "send_failed":
+		who := "you"
+		if e.Sender != "" {
+			who = e.Sender
+		}
+		if e.Action == "send_failed" {
+			return because("✕ message from " + who + " not typed")
+		}
+		switch e.Via {
+		case "":
+			return "✉ message from " + who
+		case "wrapper":
+			return "✉ message from " + who + " · typed into its terminal"
+		}
+		return "✉ message from " + who + " · through " + e.Via
 	}
 	return because("· " + strings.ReplaceAll(e.Action, "_", " "))
 }

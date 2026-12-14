@@ -13,6 +13,7 @@ import (
 	"github.com/continuum-dev/continuum/internal/messages"
 	"github.com/continuum-dev/continuum/internal/proc"
 	"github.com/continuum-dev/continuum/internal/scope"
+	"github.com/continuum-dev/continuum/internal/sends"
 	"github.com/continuum-dev/continuum/internal/store"
 )
 
@@ -424,6 +425,8 @@ func (d *Daemon) Dismiss(sel string) int {
 func (d *Daemon) prune() {
 	d.releaseStaleOpenClaims()
 	d.pruneClosed()
+	// Messages sent with `continuum send`, and their replies, are kept a day.
+	sends.Prune(d.Paths, time.Now())
 	cutoff := d.Now().Add(-72 * time.Hour)
 	for _, j := range d.Jobs {
 		// A resume known only by its wrapper (no session id for the agent's

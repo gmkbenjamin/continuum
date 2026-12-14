@@ -114,6 +114,41 @@ continuum message set "Limit reset. Re-read the plan, then continue in {folder}.
 continuum message set --session api-refactor "Finish the migration only, then stop."
 ```
 
+## Send a session a message
+
+`continuum send` types a prompt into another session now and can wait for its
+reply. Use it from a script, or let one agent ask another:
+
+```sh
+continuum send api-refactor "Run the tests and tell me what fails."
+continuum send 1a2b3c4d --wait "What are you working on? One line."   # prints the reply
+continuum sent                    # what was sent in the last day, and the replies
+continuum sent 7f3a91c2 --wait    # a reply, when it comes
+```
+
+It uses the same routes as a resume. These include Continuum's wrapper, the
+session's tmux, Rex or zellij pane, the Codex app server (which also reaches
+the Codex app), and the agent's own resume command for a closed session. It
+never types into a session that is working on a turn, or over a draft or a
+menu it recognises; it waits until the session is free. Replies come from the agent's Stop hook (Claude Code, Codex,
+Grok Build, Muse Code, the Cursor CLI, Antigravity CLI), else its transcript
+(Claude Code, Codex), else its screen. A
+session open in Claude's desktop app can't be typed into.
+
+Agents can send messages only once you allow it, for every session or for
+some:
+
+```sh
+continuum agent-send on                     # any session accepts messages from agents
+continuum agent-send on api-refactor ~/web  # only these
+continuum agent-send off                    # the default
+```
+
+Only a person can turn it on. An agent's message starts with a note naming
+the session that sent it. Two sessions can exchange at most 10 messages in 30
+minutes, so agents can't keep each other busy. These are guards against
+mistakes, not a security boundary.
+
 ## From your agent
 
 Agents control Continuum through their shell, and `this` means their own session:
@@ -122,6 +157,7 @@ Agents control Continuum through their shell, and `this` means their own session
 continuum this                    # this session's state and message
 continuum exclude this            # don't auto-resume it
 continuum message set --session this "Re-run the failing tests, then continue."
+continuum send api-refactor --wait "Is the migration done?"   # once you allow it
 ```
 
 Use `continuum update --with-skill` if you want to manage Continuum by asking

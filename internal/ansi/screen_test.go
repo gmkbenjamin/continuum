@@ -178,3 +178,24 @@ func BenchmarkRingWrite(b *testing.B) {
 		r.Write(chunk)
 	}
 }
+
+// The input box's text: what a message would run together with.
+func TestInputText(t *testing.T) {
+	for name, c := range map[string]struct {
+		screen string
+		text   string
+		found  bool
+	}{
+		"claude empty":    {"⏺ Done.\n\n────────────────\n❯ \n────────────────\n  ? for shortcuts", "", true},
+		"claude draft":    {"⏺ Done.\n\n────────────────\n❯ half a thought\n────────────────\n  ? for shortcuts", "half a thought", true},
+		"claude two rows": {"────────────────\n❯ a draft that\n  wraps onto two rows\n────────────────", "a draft that wraps onto two rows", true},
+		"claude boxed":    {"╭──────────╮\n│ > draft  │\n╰──────────╯\n  ? for shortcuts", "draft", true},
+		"codex hint":      {"• Done.\n\n› Ask Codex to do anything\n\n  100% context left · ? for shortcuts", "Ask Codex to do anything", true},
+		"no input box":    {"$ ls\nfoo bar\n", "", false},
+	} {
+		text, found := InputText(strings.Split(c.screen, "\n"))
+		if text != c.text || found != c.found {
+			t.Errorf("%s: got %q, %v; want %q, %v", name, text, found, c.text, c.found)
+		}
+	}
+}

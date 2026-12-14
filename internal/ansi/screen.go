@@ -888,3 +888,66 @@ func rowNonDimText(row []rune, drow []bool, col int) (string, bool) {
 	}
 	return text, rightEdge && text != ""
 }
+
+// PromptRow finds the agent's input line in screen text (rows as String
+// returns them, or a multiplexer's capture): the lowest row starting with a
+// prompt marker, among the 15 rows above the last row with text. -1 when
+// there is none.
+func PromptRow(lines []string) int {
+	last := -1
+	for y := len(lines) - 1; y >= 0; y-- {
+		if rowHasText([]rune(lines[y])) {
+			last = y
+			break
+		}
+	}
+	if last < 0 {
+		return -1
+	}
+	for y := last; y >= max(0, last-14); y-- {
+		if _, ok := promptTextStart([]rune(lines[y])); ok {
+			return y
+		}
+	}
+	return -1
+}
+
+// IsRuleLine reports whether a row of screen text is a horizontal rule or
+// box border (the frame around an input box).
+func IsRuleLine(line string) bool { return isRuleRow([]rune(line)) }
+
+// InputText is what the agent's input box holds, read from plain screen
+// text: the rest of PromptRow's row after the marker, and the rows under it
+// when a border closes the box within a few rows. found is false when no
+// input box shows. A hint drawn dim in an empty box reads as text here.
+func InputText(lines []string) (text string, found bool) {
+	y := PromptRow(lines)
+	if y < 0 {
+		return "", false
+	}
+	row := []rune(lines[y])
+	col, _ := promptTextStart(row)
+	parts := []string{boxTrim(string(row[min(col, len(row)):]))}
+	var more []string
+	closed := false
+	for i := y + 1; i < len(lines) && i <= y+6; i++ {
+		r := []rune(lines[i])
+		if isRuleRow(r) || strings.HasPrefix(strings.TrimSpace(lines[i]), "╰") || strings.HasPrefix(strings.TrimSpace(lines[i]), "└") {
+			closed = true
+			break
+		}
+		more = append(more, boxTrim(lines[i]))
+	}
+	if closed {
+		parts = append(parts, more...)
+	}
+	return strings.TrimSpace(strings.Join(strings.Fields(strings.Join(parts, " ")), " ")), true
+}
+
+// boxTrim drops a box's side borders and the spaces inside them.
+func boxTrim(s string) string {
+	s = strings.TrimSpace(s)
+	s = strings.TrimLeft(s, "│┃▎")
+	s = strings.TrimRight(s, "│┃▎")
+	return strings.TrimSpace(s)
+}

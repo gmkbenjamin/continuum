@@ -200,6 +200,15 @@ var ErrUnconfirmed = errors.New("delivery may have been sent")
 
 // Send types text into the pane and presses Enter.
 func Send(r *rules.Rules, loc *core.Location, text string, enterDelay time.Duration) error {
+	if err := SendText(r, loc, text); err != nil {
+		return err
+	}
+	time.Sleep(enterDelay)
+	return SendEnter(r, loc)
+}
+
+// SendText types text into the pane, without Enter.
+func SendText(r *rules.Rules, loc *core.Location, text string) error {
 	m, err := get(r, loc)
 	if err != nil {
 		return err
@@ -220,8 +229,17 @@ func Send(r *rules.Rules, loc *core.Location, text string, enterDelay time.Durat
 		}
 		return fmt.Errorf("%s send text: %w", m.Name, err)
 	}
-	time.Sleep(enterDelay)
-	stdin, _ = fill(m.SendEnterStdin, v)
+	return nil
+}
+
+// SendEnter presses Enter in the pane.
+func SendEnter(r *rules.Rules, loc *core.Location) error {
+	m, err := get(r, loc)
+	if err != nil {
+		return err
+	}
+	v := vars(loc, "")
+	stdin, _ := fill(m.SendEnterStdin, v)
 	if _, err := Runner(cmdTimeout, stdin, Expand(m.SendEnter, v)...); err != nil {
 		return fmt.Errorf("%w: %s send enter: %v", ErrUnconfirmed, m.Name, err)
 	}

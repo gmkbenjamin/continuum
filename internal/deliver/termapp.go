@@ -50,6 +50,15 @@ func viaTerminalApp(o Options, h *rules.Harness, job *core.Job) (Result, error) 
 	if pid <= 0 || !proc.Alive(pid) {
 		return Result{}, errSkip
 	}
+	if err := liveBusy(o); err != nil {
+		return Result{}, err
+	}
+	if o.Send != nil && !liveIdleKnown(o, h) {
+		// No screen to read here: only the agent's own word that the session
+		// is idle lets a message be typed.
+		o.logf("%s: can't tell whether the session is idle; not typing a message through the terminal app", h.DisplayName)
+		return Result{}, errSkip
+	}
 	tty := termTTY(pid)
 	if tty == "" {
 		return Result{}, errSkip

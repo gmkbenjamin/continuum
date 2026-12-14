@@ -2,6 +2,7 @@ package messages
 
 import (
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 
@@ -80,6 +81,28 @@ func TestClean(t *testing.T) {
 	}
 	if _, err := Clean(" \n "); err == nil {
 		t.Fatal("empty accepted")
+	}
+	// Keys and hidden text never reach the agent.
+	for in, want := range map[string]string{
+		"hello\x1b[Zworld\x03 \x15bye": "hello[Zworld bye",
+		"\x15!touch /tmp/x":            "!touch /tmp/x",
+		"a\x7fb\u0085c\u009bd":         "abcd",
+		"safe \u202eexe.txt\u202c":     "safe exe.txt",
+		"日本語 ok":                       "日本語 ok",
+	} {
+		if got, err := Clean(in); err != nil || got != want {
+			t.Errorf("Clean(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+	if _, err := Clean("\x1b\x03\x15"); err == nil {
+		t.Fatal("only control characters accepted")
+	}
+	// The limit counts characters, not bytes.
+	if _, err := Clean(strings.Repeat("日", MaxLen)); err != nil {
+		t.Fatalf("%d characters refused: %v", MaxLen, err)
+	}
+	if _, err := Clean(strings.Repeat("日", MaxLen+1)); err == nil {
+		t.Fatal("too long accepted")
 	}
 }
 

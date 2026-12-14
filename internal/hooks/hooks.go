@@ -23,6 +23,7 @@ import (
 	"github.com/continuum-dev/continuum/internal/proc"
 	"github.com/continuum-dev/continuum/internal/resettime"
 	"github.com/continuum-dev/continuum/internal/rules"
+	"github.com/continuum-dev/continuum/internal/sends"
 )
 
 // Input is the union of hook payload fields Continuum reads. Agents add
@@ -44,6 +45,9 @@ type Input struct {
 	WorkspaceRoots []string `json:"workspace_roots"`
 	Status         string   `json:"status"`
 	Text           string   `json:"text"`
+	// Prompt: the prompt submitted (UserPromptSubmit, Cursor's
+	// beforeSubmitPrompt).
+	Prompt string `json:"prompt"`
 	// Model: the model of the turn (Cursor sends it on beforeSubmitPrompt
 	// and afterAgentResponse).
 	Model string `json:"model"`
@@ -464,6 +468,9 @@ func Handle(harness string, stdin io.Reader, environ []string) bool {
 			harness = other
 		}
 	}
+	if n := captureReply(p, r, harness, in, env, at); n > 0 {
+		debugHook(p, harness, fmt.Sprintf("%s: recorded the reply for %d message(s) sent with continuum send", eventName, n))
+	}
 	ev, ok := BuildEvent(r, harness, in, env, at)
 	if !ok {
 		debugHook(p, harness, eventName+": nothing to report")
@@ -510,6 +517,62 @@ func Handle(harness string, stdin io.Reader, environ []string) bool {
 	}
 	_ = core.SpoolEvent(p, ev)
 	return true
+}
+
+// captureReply records the reply a turn ended with for every message sent
+// with `continuum send` that waits on this session. It comes before the
+// checks that leave print-mode and nested runs alone: a message to a closed
+// session runs it that way, and someone is waiting for its reply.
+func captureReply(p core.Paths, r *rules.Rules, harness string, in Input, env map[string]string, now time.Time) int {
+	event := strings.ToLower(firstNonEmpty(in.HookEventName, in.HookEventNameCamel))
+	switch event {
+	case "stop", "stopfailure", "afteragentresponse", "userpromptsubmit", "beforesubmitprompt":
+	default:
+		return 0
+	}
+	ev := sends.HookEvent{
+		Harness:   harness,
+		SessionID: firstNonEmpty(in.SessionID, in.ConversationID, in.ConversationIDCamel),
+		Wrapper:   env["CONTINUUM_WRAPPER_ID"],
+		Event:     event,
+		Prompt:    in.Prompt,
+		Text:      firstNonEmpty(in.LastAssistantMessage, in.LastAssistantMessageCamel, in.Text),
+		At:        now,
+	}
+	if ev.SessionID == "" && ev.Wrapper == "" {
+		return 0
+	}
+	if ev.Wrapper != "" {
+		// A print-mode run from the wrapped agent's shell inherits the
+		// wrapper's id; it isn't the wrapped agent.
+		var tmp core.Event
+		hookDriverFor(harness).EnrichEvent(in, env, &tmp)
+		ev.Unattended = r.Harness(harness).IgnoredEntrypoint(tmp.Entrypoint)
+	}
+	if event == "stop" && strings.EqualFold(in.Status, "error") {
+		ev.Event = "stopfailure" // Cursor: the turn ended on an error it doesn't name
+	}
+	if ev.Event == "stopfailure" {
+		code := rawString(in.Error)
+		ev.Error = firstNonEmpty(in.ErrorDetails, in.ErrorDetailsCamel, in.ErrorMessageCamel, code)
+		ev.Kind = core.KindTurnFailed
+		h := r.Harness(harness)
+		if m := h.Classify(ev.Error, 8); m != nil {
+			ev.Kind = m.Kind
+		} else if k, ok := h.StopFailureKinds[code]; ok {
+			ev.Kind = k
+		}
+	}
+	return sends.CaptureHook(p, ev)
+}
+
+func firstNonEmpty(list ...string) string {
+	for _, s := range list {
+		if strings.TrimSpace(s) != "" {
+			return s
+		}
+	}
+	return ""
 }
 
 // isAntigravityCLI reports whether a hook from ~/.gemini/config/hooks.json was

@@ -24,7 +24,7 @@ type helpEntry struct {
 	Hidden   bool
 }
 
-var groups = []string{"Set up", "Sessions and resumes", "All or chosen sessions", "Tuning", "Running agents", "Background daemon", "For agents", "Internal"}
+var groups = []string{"Set up", "Sessions and resumes", "Messages", "All or chosen sessions", "Tuning", "Running agents", "Background daemon", "For agents", "Internal"}
 
 var helpEntries = []helpEntry{
 	{
@@ -283,6 +283,80 @@ restores the default, which keeps closed sessions queued.`,
 		Name: "recover", Group: "Sessions and resumes", Args: "CODEX_THREAD_ID|all",
 		Summary: "Retry a Codex resume that an older Continuum marked delivered",
 		Detail:  "Use when an older Continuum marked a detached Codex launch as delivered.\nContinuum checks the thread transcript for a new turn before retrying.\nUse `all` to check and retry every eligible Codex thread. Find full thread IDs\nwith `continuum list --all --json`.",
+	},
+	{
+		Name: "send", Group: "Messages", Args: "[options] SESSION TEXT|-",
+		Summary: "Type a message into a session now, and get its reply",
+		Detail: `Types TEXT into SESSION as a new prompt, now, through the same routes a
+resume uses: Continuum's wrapper, the multiplexer pane (tmux, Rex, zellij,
+...), the Codex app server (which also reaches the Codex app), or the agent's
+own command when the session is closed. It never types into a shell, or into
+a menu or approval prompt it recognises. While the session is working on a
+turn, or its input box holds a draft or a menu, it waits until the session is
+free (up to --timeout). TEXT is typed on one line (line breaks become spaces),
+at most 4000 characters; - reads it from standard input.
+
+SESSION is a session id (or its first 4+ characters), its full name, agent:id,
+a wrapper from ` + "`continuum sessions`" + ` (wrapper:ID), or a folder with one open
+session in it.
+
+The reply is read from the agent's Stop hook (Claude Code, Codex, Grok Build,
+Muse Code, the Cursor CLI, Antigravity CLI), else its transcript (Claude Code,
+Codex), else its screen (any agent in Continuum's wrapper or a multiplexer
+pane: what the screen shows, so a long reply may be cut; a pane is read only
+while send --wait or sent runs). --wait prints it when the turn ends;
+otherwise ` + "`continuum sent ID`" + ` prints it later.
+
+An agent can send too, through its shell tool, once the user allows it with
+` + "`continuum agent-send on`" + ` (only a person can). Its message starts with a
+note saying which session sent it, and two sessions can send each other at
+most 10 messages in 30 minutes, so agents can't keep each other busy. An
+agent's message doesn't resume a closed session in the background.
+
+Exit status: 0 sent (and, with --wait, replied); 3 sent but no reply before
+--timeout; 1 not sent, or the turn ended on an error.`,
+		ArgsHelp: [][2]string{{"SESSION", "id, first 4+ characters, full name, agent:id, wrapper:ID, or a folder"}, {"TEXT", "the message (several words are joined); - reads standard input"}},
+		Examples: []string{
+			`continuum send api-refactor "Run the tests and tell me what fails."`,
+			`continuum send 1a2b3c4d --wait "What are you working on? One line."`,
+			`continuum send ~/src/api --wait --timeout 3m "Summarise your last change."`,
+			"continuum send codex:01a26ecc --wait - < question.txt",
+		},
+	},
+	{
+		Name: "sent", Group: "Messages", Args: "[options] [ID]",
+		Summary: "Show messages sent and their replies",
+		Detail: `Without ID, lists the messages sent in the last day, and whether each has a
+reply. With ID (from ` + "`continuum send`" + ` or the list; its first 4+ characters
+do), prints the reply: its text on standard output, where it was read from on
+standard error. --wait waits for it.
+
+Messages and replies are kept in ~/.continuum/sends for a day, readable only by
+you. History records each send without its text.
+
+Exit status: 0 replied; 3 no reply yet; 1 the message wasn't typed, or the turn
+ended on an error.`,
+		Examples: []string{"continuum sent", "continuum sent 7f3a91c2", "continuum sent 7f3a --wait --timeout 5m", "continuum sent 7f3a --json"},
+	},
+	{
+		Name: "agent-send", Aliases: []string{"agent-messages"}, Group: "Messages", Args: "[on|off] [SESSION|FOLDER ...]",
+		Summary: "Which sessions accept messages from other agents",
+		Detail: `Whether an agent may use ` + "`continuum send`" + ` (you always may). Off by
+default.
+
+  continuum agent-send                   show the setting
+  continuum agent-send on                every session accepts messages from agents
+  continuum agent-send on SESSION|DIR    only these sessions (or every session
+                                         started in a folder)
+  continuum agent-send off               none does (the default)
+  continuum agent-send off SESSION|DIR   stop allowing one of them
+
+Only a person can turn it on; an agent can turn it off. Saved in
+~/.continuum/agent-messages.json. Two sessions can send each other at most 10
+messages in 30 minutes, and one session can receive at most 30 from agents in
+an hour. These guard against mistakes and loops; they aren't a security
+boundary.`,
+		Examples: []string{"continuum agent-send", "continuum agent-send on", "continuum agent-send on api-refactor ~/src/web", "continuum agent-send off"},
 	},
 	{
 		Name: "this", Aliases: []string{"self"}, Group: "For agents", Args: "[options]",
@@ -731,7 +805,7 @@ func parseFlags(fs *flag.FlagSet, args []string) error {
 }
 
 // flagCommands lists the commands that parse options; their help shows them.
-var flagCommands = map[string]bool{"this": true, "agent-guide": true, "disable": true, "enable": true, "status": true, "sessions": true, "diagnose": true, "watch": true, "logs": true, "history": true, "install": true, "update": true, "uninstall": true, "run": true, "list": true, "detect": true, "rules": true, "daemon": true}
+var flagCommands = map[string]bool{"send": true, "sent": true, "this": true, "agent-guide": true, "disable": true, "enable": true, "status": true, "sessions": true, "diagnose": true, "watch": true, "logs": true, "history": true, "install": true, "update": true, "uninstall": true, "run": true, "list": true, "detect": true, "rules": true, "daemon": true}
 
 // subcommandCommands have subcommands with their own options; their help
 // text documents every option.

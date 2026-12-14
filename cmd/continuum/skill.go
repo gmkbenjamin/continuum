@@ -23,7 +23,7 @@ const skillMarker = "continuum-skill: 1"
 
 const skillHead = `---
 name: continuum
-description: Check or control Continuum auto-resume after usage limits or API errors (status, pause/allow, custom resume message, start/stop).
+description: Check or control Continuum auto-resume after usage limits or API errors (status, pause/allow, custom resume message, start/stop), and send another agent session a message and read its reply.
 metadata:
   ` + skillMarker + `
 ---
@@ -48,6 +48,8 @@ your shell tool. ` + "`this`" + ` means the session you are running in.
 | The user used a limit reset (a banked reset) and wants every waiting session to go on now | ` + "`continuum resume-now all`" + ` |
 | Every session and its state | ` + "`continuum status`" + ` (` + "`--json`" + `) |
 | Let closed sessions resume in the background while their agent isn't open (off by default), or stop that | ` + "`continuum background on`" + ` / ` + "`continuum background off`" + ` |
+| Send another session a message, now (only once the user has turned agent messages on with ` + "`continuum agent-send on`" + `) | ` + "`continuum send SESSION \"…\"`" + ` (` + "`--wait`" + ` waits for its reply and prints it) |
+| Read the reply to a message you sent | ` + "`continuum sent ID`" + ` (` + "`--wait`" + ` waits for it) |
 | Stop or start Continuum | ` + "`continuum stop`" + ` / ` + "`continuum start`" + ` |
 | Turn auto-start off or on | ` + "`continuum disable`" + ` / ` + "`continuum enable`" + ` |
 
@@ -55,6 +57,9 @@ your shell tool. ` + "`this`" + ` means the session you are running in.
 - The resume message is typed into this session as a new prompt, on one line.
   Write it as an instruction to yourself, for example "Limit reset: re-run the
   failing tests, then continue the migration."
+- ` + "`continuum send --wait`" + ` lasts as long as the other session's turn (up to
+  ` + "`--timeout`" + `, 10 minutes by default). Give your shell tool that long, or send
+  without ` + "`--wait`" + ` and run ` + "`continuum sent ID`" + ` later.
 - Every command explains itself with ` + "`-h`" + `.
 `
 

@@ -388,6 +388,82 @@ New installs omit the skill by default to avoid adding its description to agent 
 Use `continuum update --no-skill` to remove a previously installed Continuum skill. `continuum agent-guide` prints the same guide for
 any other agent.
 
+## Sending a session a message
+
+`continuum send SESSION "TEXT"` types TEXT into the session as a new prompt,
+now. It runs the delivery itself (no daemon needed) and uses the same routes and
+checks as a resume. It types only into the session's own agent, never into a
+shell, or into a menu or approval prompt that Continuum recognises (the
+`blocking_patterns` in the rules: numbered menus, "Enter to confirm · Esc to
+exit" footers and the like). It never starts a second copy of an open
+session. On top of those checks, it waits until the session is free:
+
+- **In Continuum's wrapper,** the agent's screen must show no working indicator
+  (`esc to interrupt` and the like, `busy_patterns` in the rules) and must have
+  been still for 1.5 seconds. A draft in the input box is set aside while the
+  message is typed and put back after (never sent, whatever `draft_handling`
+  says for resumes); the wrapper sees every key, so it can do this safely.
+- **In a multiplexer pane,** the same, read with two captures 1.2 seconds apart.
+  The input box must also be empty or show only the agent's placeholder
+  (`input_placeholders` in the rules, such as Claude Code's `Try "…"`); a draft,
+  or a screen where Continuum can't find the input box, holds the message.
+- **In the Codex app server** (and the Codex app), the thread must be idle, not
+  `active`.
+- **In a terminal app** (Ghostty), only once the agent reports the session idle;
+  Continuum can't read that window's screen.
+- **A session the agent reports busy** (Claude Code's background service and
+  session list) waits, whatever the route.
+- **A closed session** is continued with the agent's own resume command, as
+  `continuum resume-now` does, when you send the message; an agent's message
+  doesn't wake a closed session unless background resumes are on. An ended
+  session is found by its full id or 8+ characters of it, if Continuum recorded
+  it.
+
+While the session is busy, `send` tries again every 2 seconds, up to
+`--timeout` (10 minutes). One message is typed into a session at a time, so
+two sent at once never run together into one prompt. A session waiting to
+resume after a usage limit or an API error is refused: the message would stop
+the same way.
+
+The reply is read from the best source the agent has:
+
+1. **Its Stop hook.** Continuum's hooks record the reply (`last_assistant_message`,
+   Cursor's `afterAgentResponse`) for each message still waiting on that
+   session, in `~/.continuum/sends`. With agents whose prompt hook reports the
+   prompt (Claude Code, the Cursor CLI), a turn is the message's own only after
+   that hook has shown the message, so a turn already running when it was sent
+   is never taken for its reply. With the others, a prompt submitted after the
+   message's own ends the wait on the hook. A message to a closed session runs
+   the agent in print mode, which Continuum's hooks otherwise ignore; its reply
+   is still recorded.
+2. **Its transcript** (Claude Code, Codex), from where it was when the message
+   was typed: the turn that starts with the message, up to its end. Where the
+   prompt hook can't show which turn is the message's (Codex), the transcript's
+   reply wins over the hook's.
+3. **Its screen,** for an agent in Continuum's wrapper or a multiplexer pane:
+   the rows between the message's echo and the input box (or the next prompt),
+   once the screen is still and shows no working indicator. It is what fits on
+   the screen, so a long reply can be cut short; when the echo has scrolled away
+   it is marked partial. The wrapper reads it whenever the turn ends; a pane is
+   read only while `send --wait` or `continuum sent` runs.
+
+If the turn ends on a usage limit or an API error, the reply is that error.
+Messages and replies are kept for a day, readable only by you; history
+records each send without its text.
+
+**Agents sending messages.** `send` run by an agent needs
+`continuum agent-send on`, for every session or for the ones named, and only
+a person can turn it on. Continuum tells an agent by the same means as `this`
+(the agent's process above the command), else by the variables agents give the
+commands they run (`CLAUDE_CODE_SESSION_ID`, `CLAUDECODE`, a running wrapper's
+`CONTINUUM_WRAPPER_ID`, ...). The message starts with a note:
+`[Message from Codex session 019a0000 in web, sent with Continuum. Your reply goes back to it.]`.
+Two sessions can exchange at most 10 messages in 30 minutes, and one session
+receives at most 30 from agents in an hour. An agent can't send to itself.
+These rules guard against mistakes and agents keeping each other busy; they
+aren't a security boundary, since an agent that runs commands as you can do
+what you can.
+
 ## Troubleshooting
 
 ```sh

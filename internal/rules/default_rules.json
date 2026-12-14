@@ -53,9 +53,20 @@
       "(?i)\\(y/n\\)|\\[y/N\\]|\\[Y/n\\]",
       "(?im)^\\s*[❯›>▶➜]\\s*(?:\\d+[.)]\\s*)?(?:yes|no)\\b[^\\n]{0,60}\\n(?:[^\\n]*\\n)?\\s*(?:\\d+[.)]\\s*)?(?:yes|no)\\b|^\\s*(?:\\d+[.)]\\s*)?(?:yes|no)\\b[^\\n]{0,60}\\n(?:[^\\n]*\\n)?\\s*[❯›>▶➜]\\s*(?:\\d+[.)]\\s*)?(?:yes|no)\\b",
       "(?im)^\\s*[❯›>▶➜]?\\s*(?:yes|no|allow|deny|proceed|cancel|quit)\\b[^\\n]{0,60}\\s[\\[(]?[yn][\\])]?\\s*$",
-      "(?i)\\b(?:trust|allow)\\s+(?:this|the)\\s+(?:folder|directory|workspace|project)\\b"
+      "(?i)\\b(?:trust|allow)\\s+(?:this|the)\\s+(?:folder|directory|workspace|project)\\b",
+      "(?m)^\\s*[❯›▶➜]\\s*\\d+[.)]\\s+\\S.*\\n\\s*\\d+[.)]\\s+\\S",
+      "(?m)^\\s*\\d+[.)]\\s+\\S.*\\n\\s*[❯›▶➜]\\s*\\d+[.)]\\s+\\S",
+      "(?i)\\benter\\s+to\\s+(?:save|select|confirm|continue|choose|apply|submit)\\b",
+      "(?i)[·•|]\\s*esc\\s+to\\s+(?:cancel|exit|close|go\\s+back|dismiss)\\b",
+      "(?i)(?:↑\\s*/?\\s*↓|arrow\\s+keys)\\s+to\\s+(?:navigate|select|move|choose)\\b"
     ],
-    "_blocking_patterns": "If any of these shows in the bottom of the pane, a menu or approval prompt is open. Continuum never types into it (Enter could pick an option); it uses another route or tries again later."
+    "_blocking_patterns": "If any of these shows in the bottom of the pane, a menu or approval prompt is open. Continuum never types into it (Enter could pick an option); it uses another route or tries again later.",
+    "busy_patterns": [
+      "(?i)\\besc\\s+to\\s+(?:interrupt|stop|abort)\\b",
+      "(?i)\\(\\s*esc\\s+to\\s+cancel\\b",
+      "(?i)\\bctrl\\+c\\s+to\\s+(?:interrupt|stop)\\b"
+    ],
+    "_busy_patterns": "Shown at the bottom of an agent's screen only while it is working on a turn (Claude Code and Codex: \"esc to interrupt\", Gemini CLI: \"(esc to cancel, 4s)\"). `continuum send` types only once none shows, and reads a reply off the screen once none shows. Add an agent's own with its busy_patterns."
   },
 
   "harnesses": {
@@ -72,6 +83,7 @@
       "_native_grace": "Claude Code tries to resume by itself after a reset while its process is alive. Continuum gives it this long past the reset first, so the two don't both continue the session, then acts only if the session shows no new activity. Change it with `continuum grace claude <minutes|off>`.",
       "ignore_entrypoints": ["^sdk", "^mcp$"],
       "session_env": ["CLAUDE_CODE_SESSION_ID"],
+      "input_placeholders": ["^Try \"[^\"]*\"$"],
       "_ignore_entrypoints": "Print mode (claude -p) and Agent SDK scripts report these entrypoints. Nobody types into them, and continuing one would start work nobody asked for, so Continuum leaves them alone.",
       "desktop_apps": [
         {"name": "Claude Desktop", "entrypoints": ["claude-desktop", "desktop"],
@@ -125,6 +137,7 @@
     },
 
     "codex": {
+      "input_placeholders": ["^(?:Ask Codex to do anything|Find and fix a bug in @filename|Explain this codebase|Summarize recent commits|Implement \\{feature\\}|Write tests for @filename|Improve documentation in @filename|Run /review on my current changes|Use /skills to list available skills)$"],
       "display_name": "Codex",
       "homepage": "https://github.com/openai/codex",
       "binary": "codex",
@@ -169,6 +182,7 @@
     },
 
     "gemini": {
+      "input_placeholders": ["^Type your message or @path/to/file$"],
       "display_name": "Gemini CLI",
       "homepage": "https://github.com/google-gemini/gemini-cli",
       "binary": "gemini",

@@ -37,6 +37,11 @@ Sessions and resumes:
   resume-now   Resume now instead of waiting for the reset
   recover      Retry a Codex resume that an older Continuum marked delivered
 
+Messages:
+  send         Type a message into a session now, and get its reply
+  sent         Show messages sent and their replies
+  agent-send   Which sessions accept messages from other agents
+
 All or chosen sessions:
   scope        Resume every session, or only the ones you choose
   choose       Choose sessions to resume (scope "chosen")
@@ -608,6 +613,129 @@ Usage:
 
 Options:
   -h, --help             Show this help.
+```
+
+## send
+
+```text
+continuum send - Type a message into a session now, and get its reply
+
+Usage:
+  continuum send [options] SESSION TEXT|-
+
+  Types TEXT into SESSION as a new prompt, now, through the same routes a
+  resume uses: Continuum's wrapper, the multiplexer pane (tmux, Rex, zellij,
+  ...), the Codex app server (which also reaches the Codex app), or the agent's
+  own command when the session is closed. It never types into a shell, or into
+  a menu or approval prompt it recognises. While the session is working on a
+  turn, or its input box holds a draft or a menu, it waits until the session is
+  free (up to --timeout). TEXT is typed on one line (line breaks become spaces),
+  at most 4000 characters; - reads it from standard input.
+
+  SESSION is a session id (or its first 4+ characters), its full name, agent:id,
+  a wrapper from `continuum sessions` (wrapper:ID), or a folder with one open
+  session in it.
+
+  The reply is read from the agent's Stop hook (Claude Code, Codex, Grok Build,
+  Muse Code, the Cursor CLI, Antigravity CLI), else its transcript (Claude Code,
+  Codex), else its screen (any agent in Continuum's wrapper or a multiplexer
+  pane: what the screen shows, so a long reply may be cut; a pane is read only
+  while send --wait or sent runs). --wait prints it when the turn ends;
+  otherwise `continuum sent ID` prints it later.
+
+  An agent can send too, through its shell tool, once the user allows it with
+  `continuum agent-send on` (only a person can). Its message starts with a
+  note saying which session sent it, and two sessions can send each other at
+  most 10 messages in 30 minutes, so agents can't keep each other busy. An
+  agent's message doesn't resume a closed session in the background.
+
+  Exit status: 0 sent (and, with --wait, replied); 3 sent but no reply before
+  --timeout; 1 not sent, or the turn ended on an error.
+
+Arguments:
+  SESSION    id, first 4+ characters, full name, agent:id, wrapper:ID, or a folder
+  TEXT       the message (several words are joined); - reads standard input
+
+Options:
+  --dry-run              Show how the message would be typed, without typing it.
+  --json                 Print the result as JSON.
+  --timeout DURATION     How long to wait for the session to be free and, with
+                         --wait, for its reply. (default 10m0s)
+  --wait                 Wait for the reply and print it.
+  -h, --help             Show this help.
+
+Examples:
+  continuum send api-refactor "Run the tests and tell me what fails."
+  continuum send 1a2b3c4d --wait "What are you working on? One line."
+  continuum send ~/src/api --wait --timeout 3m "Summarise your last change."
+  continuum send codex:01a26ecc --wait - < question.txt
+```
+
+## sent
+
+```text
+continuum sent - Show messages sent and their replies
+
+Usage:
+  continuum sent [options] [ID]
+
+  Without ID, lists the messages sent in the last day, and whether each has a
+  reply. With ID (from `continuum send` or the list; its first 4+ characters
+  do), prints the reply: its text on standard output, where it was read from on
+  standard error. --wait waits for it.
+
+  Messages and replies are kept in ~/.continuum/sends for a day, readable only by
+  you. History records each send without its text.
+
+  Exit status: 0 replied; 3 no reply yet; 1 the message wasn't typed, or the turn
+  ended on an error.
+
+Options:
+  --json                 Print as JSON.
+  --timeout DURATION     How long --wait waits. (default 10m0s)
+  --wait                 Wait for the reply if it hasn't come yet.
+  -h, --help             Show this help.
+
+Examples:
+  continuum sent
+  continuum sent 7f3a91c2
+  continuum sent 7f3a --wait --timeout 5m
+  continuum sent 7f3a --json
+```
+
+## agent-send
+
+```text
+continuum agent-send - Which sessions accept messages from other agents
+
+Usage:
+  continuum agent-send [on|off] [SESSION|FOLDER ...]
+  (also: agent-messages)
+
+  Whether an agent may use `continuum send` (you always may). Off by
+  default.
+
+    continuum agent-send                   show the setting
+    continuum agent-send on                every session accepts messages from agents
+    continuum agent-send on SESSION|DIR    only these sessions (or every session
+                                           started in a folder)
+    continuum agent-send off               none does (the default)
+    continuum agent-send off SESSION|DIR   stop allowing one of them
+
+  Only a person can turn it on; an agent can turn it off. Saved in
+  ~/.continuum/agent-messages.json. Two sessions can send each other at most 10
+  messages in 30 minutes, and one session can receive at most 30 from agents in
+  an hour. These guard against mistakes and loops; they aren't a security
+  boundary.
+
+Options:
+  -h, --help             Show this help.
+
+Examples:
+  continuum agent-send
+  continuum agent-send on
+  continuum agent-send on api-refactor ~/src/web
+  continuum agent-send off
 ```
 
 ## scope

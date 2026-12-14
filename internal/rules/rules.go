@@ -38,6 +38,10 @@ type Defaults struct {
 	// Interpreters an agent may run under (tmux then reports "node", not
 	// "gemini"): such panes are identified by their command line.
 	Interpreters []string `json:"interpreters"`
+	// BusyPatterns match what an agent shows at the bottom of its screen only
+	// while a turn is running ("esc to interrupt"). `continuum send` waits
+	// until none shows before typing, and reads a reply once none shows.
+	BusyPatterns []string `json:"busy_patterns"`
 }
 
 type Pattern struct {
@@ -284,7 +288,16 @@ type Harness struct {
 	// the agent's command-line program runs them, and install adds them only
 	// when that program is installed.
 	HookRequiresCLI bool `json:"hook_requires_cli"`
+	// BusyPatterns: this agent's own working indicators, in addition to
+	// defaults.busy_patterns.
+	BusyPatterns []string `json:"busy_patterns"`
+	// InputPlaceholders match the hint an agent shows in its empty input box
+	// ("Ask Codex to do anything"). A pane's text has no colours, so
+	// without these `continuum send` takes the hint for a draft and doesn't
+	// type.
+	InputPlaceholders []string `json:"input_placeholders"`
 
+	busy, placeholders                                                                            []*regexp.Regexp
 	nativeWait, nativeGaveUp, neverResume, uiMarkers, processRes, argRes, ignoreEntry, limitReset []*regexp.Regexp
 	bankedReset                                                                                   []*regexp.Regexp
 	openAppRes                                                                                    []*regexp.Regexp
@@ -399,6 +412,7 @@ func (a *TerminalApp) MatchesProcess(line string) bool { return anyMatch(a.procR
 
 type Rules struct {
 	blocking      []*regexp.Regexp
+	busy          []*regexp.Regexp
 	harnessNames  []string
 	muxByPriority []*Multiplexer
 	Version       int                     `json:"version"`
@@ -511,6 +525,9 @@ func (r *Rules) compile() error {
 	if r.blocking, berr = compileAll(r.Defaults.BlockingPatterns); berr != nil {
 		return fmt.Errorf("blocking_patterns: %w", berr)
 	}
+	if r.busy, berr = compileAll(r.Defaults.BusyPatterns); berr != nil {
+		return fmt.Errorf("busy_patterns: %w", berr)
+	}
 	for name, h := range r.Harnesses {
 		if !h.commonMerged {
 			h.commonMerged = true
@@ -562,6 +579,12 @@ func (r *Rules) compile() error {
 			}
 		}
 		if h.openAppRes, err = compileAll(h.OpenAppPatterns); err != nil {
+			return fmt.Errorf("harness %s: %w", name, err)
+		}
+		if h.busy, err = compileAll(h.BusyPatterns); err != nil {
+			return fmt.Errorf("harness %s: %w", name, err)
+		}
+		if h.placeholders, err = compileAll(h.InputPlaceholders); err != nil {
 			return fmt.Errorf("harness %s: %w", name, err)
 		}
 	}
@@ -888,6 +911,41 @@ func (r *Rules) dialogIn(lines []string) string {
 		}
 	}
 	return ""
+}
+
+// Busy returns the line showing that the agent is working on a turn, in the
+// bottom of the screen, or "" when nothing says so. h may be nil.
+func (r *Rules) Busy(h *Harness, screen string) string {
+	var res []*regexp.Regexp
+	if r != nil {
+		res = r.busy
+	}
+	if h != nil {
+		res = append(append([]*regexp.Regexp{}, h.busy...), res...)
+	}
+	for _, l := range TailLines(screen, 8) {
+		for _, re := range res {
+			if re.MatchString(l) {
+				return strings.TrimSpace(l)
+			}
+		}
+	}
+	return ""
+}
+
+// Placeholder reports whether text, the whole of what an agent's input box
+// shows, is the agent's hint for an empty box.
+func (h *Harness) Placeholder(text string) bool {
+	if h == nil {
+		return false
+	}
+	text = strings.TrimSpace(text)
+	for _, re := range h.placeholders {
+		if re.MatchString(text) {
+			return true
+		}
+	}
+	return false
 }
 
 // TailLines returns the last n non-blank lines of text.

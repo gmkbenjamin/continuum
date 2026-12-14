@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/continuum-dev/continuum/internal/ansi"
 	"github.com/continuum-dev/continuum/internal/core"
 	"github.com/continuum-dev/continuum/internal/live"
 	"github.com/continuum-dev/continuum/internal/mux"
@@ -29,6 +30,23 @@ type Request struct {
 	Text      string `json:"text"`
 	At        string `json:"at"`
 	DraftMode string `json:"draft_mode,omitempty"` // "restore" (default) or "submit"
+	// Kind is KindSend for `continuum send`: the wrapper types only while the
+	// agent is idle, and reads the reply off its screen for send SendID
+	// (Head and Tail are the message's start and end, to find its echo).
+	Kind   string `json:"kind,omitempty"`
+	SendID string `json:"send_id,omitempty"`
+	Head   string `json:"head,omitempty"`
+	Tail   string `json:"tail,omitempty"`
+}
+
+// KindSend marks a message from `continuum send`, as opposed to a resume.
+const KindSend = "send"
+
+// SendOptions: the prompt is a message from `continuum send`, typed only
+// into an idle session.
+type SendOptions struct {
+	ID         string // the send's id, for the reply
+	Head, Tail string // the message's start and end
 }
 
 type Options struct {
@@ -45,6 +63,9 @@ type Options struct {
 	// AgentRunning reports whether the agent is open anywhere (its CLI or its
 	// desktop app). Nil: the process table and the agent's own list are asked.
 	AgentRunning func(h *rules.Harness) (what string, running, checked bool)
+	// Send: the prompt is a message from `continuum send`. Every route types
+	// it only while the session is idle (ErrBusy otherwise).
+	Send *SendOptions
 }
 
 // ErrStillOpen means the session is open somewhere Continuum cannot type
@@ -64,6 +85,15 @@ var ErrNoRoute = errors.New("no delivery route reached the session")
 var ErrQueued = errors.New("the prompt is queued in Codex and will run when you reopen the session")
 
 var ErrCodexBusy = errors.New("the Codex thread already has an active turn")
+
+// ErrBusy means the session is working on a turn. A message from
+// `continuum send` is typed only into an idle session: try again shortly.
+var ErrBusy = errors.New("the session is working on a turn")
+
+// ErrInputInUse: a message from `continuum send` wasn't typed because the
+// session's input box holds something (a draft, a menu or prompt Continuum
+// may not recognise) or can't be found.
+var ErrInputInUse = errors.New("its input box is in use")
 
 // ErrAgentNotRunning means the agent is not open anywhere (no CLI in a
 // terminal, no desktop app) and background resumes are off, so its own
@@ -123,7 +153,7 @@ func Deliver(o Options, job *core.Job) (Result, error) {
 			o.logf("route %s: delivered (%s)", s, res.Detail)
 			return res, nil
 		}
-		if errors.Is(err, ErrQueued) || errors.Is(err, ErrUnconfirmed) || errors.Is(err, ErrCodexBusy) {
+		if errors.Is(err, ErrQueued) || errors.Is(err, ErrUnconfirmed) || errors.Is(err, ErrCodexBusy) || errors.Is(err, ErrBusy) || errors.Is(err, ErrInputInUse) {
 			return Result{}, err
 		}
 		if errors.Is(err, errSkip) {
@@ -204,10 +234,20 @@ func viaWrapper(o Options, job *core.Job) (Result, error) {
 	if !WrapperAlive(o.Paths, id) {
 		return Result{}, fmt.Errorf("wrapper %s is no longer running%w", id, quiet(errPermanent))
 	}
+	if err := liveBusy(o); err != nil {
+		return Result{}, err
+	}
 	if o.DryRun {
 		return Result{Via: "wrapper", Detail: "dry run: would type into wrapper " + id}, nil
 	}
 	req := Request{ID: core.NewID(), Text: o.Prompt, At: time.Now().Format(time.RFC3339), DraftMode: o.Config.DraftMode()}
+	if o.Send != nil {
+		req.Kind, req.SendID, req.Head, req.Tail = KindSend, o.Send.ID, o.Send.Head, o.Send.Tail
+		// A draft is set aside while the message is typed and put back
+		// after: never sent for the person, whatever draft_handling says
+		// for resumes.
+		req.DraftMode = core.DraftRestore
+	}
 	data, _ := json.Marshal(req)
 	inbox := filepath.Join(WrapperDir(o.Paths, id), "inbox")
 	file := filepath.Join(inbox, req.ID+".json")
@@ -217,6 +257,7 @@ func viaWrapper(o Options, job *core.Job) (Result, error) {
 	// The wrapper deletes the request after delivery, or leaves an error note.
 	rejected := filepath.Join(inbox, req.ID+".rejected")
 	unconfirmed := filepath.Join(inbox, req.ID+".unconfirmed")
+	busy := filepath.Join(inbox, req.ID+".busy")
 	claimed := file + ".inflight"
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
@@ -229,8 +270,17 @@ func viaWrapper(o Options, job *core.Job) (Result, error) {
 				os.Remove(unconfirmed)
 				return Result{}, fmt.Errorf("%w: wrapper %s: %s", ErrUnconfirmed, id, strings.TrimSpace(string(why)))
 			}
+			if why, err := os.ReadFile(busy); err == nil {
+				os.Remove(busy)
+				return Result{}, fmt.Errorf("%w: %s", ErrBusy, strings.TrimSpace(string(why)))
+			}
 			if why, err := os.ReadFile(rejected); err == nil {
 				os.Remove(rejected)
+				if o.Send != nil {
+					// A menu or a draft it couldn't read safely: a message
+					// waits for the person, as for a turn.
+					return Result{}, fmt.Errorf("%w: %s", ErrInputInUse, strings.TrimSpace(string(why)))
+				}
 				return Result{}, fmt.Errorf("wrapper %s: %s", id, strings.TrimSpace(string(why)))
 			}
 			if _, err := os.Stat(inbox); os.IsNotExist(err) {
@@ -258,7 +308,20 @@ func viaMultiplexer(o Options, h *rules.Harness, job *core.Job) (Result, error) 
 		return Result{}, fmt.Errorf("the session is closed (the agent says so); its old pane %s may now hold something else", loc.String())
 	}
 	if err := VerifyPane(o.Rules, h, job, loc); err != nil {
+		var menu menuOpen
+		if o.Send != nil && errors.As(err, &menu) {
+			// A message waits for the person to close it, as for a turn.
+			return Result{}, fmt.Errorf("%w: pane %s has a menu or prompt open (%q)", ErrInputInUse, menu.loc, menu.dialog)
+		}
 		return Result{}, err
+	}
+	if o.Send != nil {
+		if err := liveBusy(o); err != nil {
+			return Result{}, err
+		}
+		if err := paneIdle(o.Rules, h, loc); err != nil {
+			return Result{}, err
+		}
 	}
 	if o.DryRun {
 		return Result{Via: loc.Kind, Detail: "dry run: would type into " + loc.String()}, nil
@@ -271,6 +334,69 @@ func viaMultiplexer(o Options, h *rules.Harness, job *core.Job) (Result, error) 
 		return Result{}, err
 	}
 	return Result{Via: loc.Kind, Detail: "typed into " + loc.String()}, nil
+}
+
+// PaneSettle is how long a pane's screen must stay unchanged before a
+// message from `continuum send` is typed into it. Tests shorten it.
+var PaneSettle = 1200 * time.Millisecond
+
+// paneIdle checks that the agent in pane loc is not working on a turn: no
+// working indicator shows, and its screen stays still for a moment.
+func paneIdle(r *rules.Rules, h *rules.Harness, loc *core.Location) error {
+	before, err := mux.Capture(r, loc)
+	if err != nil {
+		return fmt.Errorf("pane %s is unavailable: %w", loc.String(), err)
+	}
+	if why := r.Busy(h, before); why != "" {
+		return fmt.Errorf("%w (%q)", ErrBusy, why)
+	}
+	time.Sleep(PaneSettle)
+	after, err := mux.Capture(r, loc)
+	if err != nil {
+		return fmt.Errorf("pane %s is unavailable: %w", loc.String(), err)
+	}
+	if why := r.Busy(h, after); why != "" {
+		return fmt.Errorf("%w (%q)", ErrBusy, why)
+	}
+	if after != before {
+		return fmt.Errorf("%w (its screen is still changing)", ErrBusy)
+	}
+	if dialog := r.BlockingDialog(after); dialog != "" {
+		return fmt.Errorf("%w: pane %s has a menu or prompt open (%q)", ErrInputInUse, loc.String(), dialog)
+	}
+	// A pane has no way to clear and restore what someone left in the input
+	// box: the message would be added to it. Its text has no colours either,
+	// so an agent's hint for an empty box must be known (input_placeholders).
+	text, found := ansi.InputText(strings.Split(strings.ReplaceAll(after, "\r\n", "\n"), "\n"))
+	switch {
+	case !found:
+		return fmt.Errorf("%w: Continuum can't find the agent's input box in pane %s", ErrInputInUse, loc.String())
+	case text != "" && !h.Placeholder(text):
+		return fmt.Errorf("%w: the input box in pane %s isn't empty (%q: a draft, or a menu)", ErrInputInUse, loc.String(), clipText(text, 60))
+	}
+	return nil
+}
+
+func clipText(s string, n int) string {
+	if r := []rune(s); len(r) > n {
+		return string(r[:n]) + "…"
+	}
+	return s
+}
+
+// liveIdleKnown: the agent's own list says how the session is doing, and
+// would say if it were working.
+func liveIdleKnown(o Options, h *rules.Harness) bool {
+	return o.Live != nil && o.Live.Checked && o.Live.Session != nil && o.Live.Session.Status != "" &&
+		h != nil && h.LiveSessions != nil && len(h.LiveSessions.BusyStates) > 0
+}
+
+// liveBusy: the agent's own list says the session is working.
+func liveBusy(o Options) error {
+	if o.Send != nil && o.Live != nil && o.Live.Busy {
+		return fmt.Errorf("%w (the agent reports it busy)", ErrBusy)
+	}
+	return nil
 }
 
 // Procs is how delivery inspects processes. Tests replace it.
@@ -293,6 +419,13 @@ const (
 	paneEmpty                      // no agent runs there any more
 )
 
+// menuOpen: a menu or approval prompt shows in a pane.
+type menuOpen struct{ loc, dialog string }
+
+func (e menuOpen) Error() string {
+	return fmt.Sprintf("pane %s has a menu or prompt open (%q); not typing into it", e.loc, e.dialog)
+}
+
 // VerifyPane makes sure the pane still runs this session's agent, in the
 // foreground and waiting for input, before anything is typed: a prompt must
 // never land in a shell, an editor or a different session, and Enter must
@@ -303,7 +436,7 @@ func VerifyPane(r *rules.Rules, h *rules.Harness, job *core.Job, loc *core.Locat
 		return fmt.Errorf("pane %s is unavailable: %w", loc.String(), err)
 	}
 	if dialog := r.BlockingDialog(text); dialog != "" {
-		return fmt.Errorf("pane %s has a menu or prompt open (%q); not typing into it", loc.String(), dialog)
+		return menuOpen{loc: loc.String(), dialog: dialog}
 	}
 	pid, verdict := paneAgent(r, h, job, loc)
 	switch verdict {
@@ -558,6 +691,9 @@ func viaNative(o Options, h *rules.Harness, job *core.Job) (Result, error) {
 			if !background {
 				continue
 			}
+			if err := liveBusy(o); err != nil {
+				return Result{}, err
+			}
 		}
 		if ok, why := Supported(bin, nc); !ok {
 			reasons = append(reasons, nc.Name+": "+why)
@@ -566,6 +702,10 @@ func viaNative(o Options, h *rules.Harness, job *core.Job) (Result, error) {
 		if nc.UsedWhen() == "stopped" {
 			// The session is closed: this command would run it unattended.
 			if err := backgroundBlocked(o, h, job); err != nil {
+				return Result{}, err
+			}
+			// Open in a desktop app, it may be in the middle of a turn.
+			if err := liveBusy(o); err != nil {
 				return Result{}, err
 			}
 		}

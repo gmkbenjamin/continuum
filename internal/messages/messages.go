@@ -17,10 +17,13 @@ package messages
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/continuum-dev/continuum/internal/core"
 	"github.com/continuum-dev/continuum/internal/rules"
@@ -108,13 +111,26 @@ func ResetAll(p core.Paths) error {
 // Clean makes a message safe to type: one line (a line break would send it
 // early), no tabs, trimmed, bounded.
 func Clean(s string) (string, error) {
-	s = strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ", "\t", " ").Replace(s)
+	// Control characters would be typed as keys (Ctrl+U clears the line,
+	// Escape or Ctrl+C interrupts, an escape sequence is Shift+Tab or an
+	// arrow), and bidi controls hide what the text says: none is ever
+	// meant as part of a message.
+	s = strings.Map(func(r rune) rune {
+		switch {
+		case r == '\t' || r == '\n' || r == '\r':
+			return ' '
+		case unicode.IsControl(r), r == utf8.RuneError,
+			r >= '\u200e' && r <= '\u200f', r >= '\u202a' && r <= '\u202e', r >= '\u2066' && r <= '\u2069':
+			return -1
+		}
+		return r
+	}, s)
 	s = strings.Join(strings.Fields(s), " ")
 	if s == "" {
 		return "", errors.New("the message is empty")
 	}
-	if len(s) > MaxLen {
-		return "", errors.New("the message is too long (4000 characters at most)")
+	if utf8.RuneCountInString(s) > MaxLen {
+		return "", fmt.Errorf("the message is too long (%d characters at most)", MaxLen)
 	}
 	return s, nil
 }

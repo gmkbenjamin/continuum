@@ -187,24 +187,57 @@ func versionLess(a, b string) bool {
 // session list is known to include that app's sessions for the app's current
 // version. Learned by observeDesktop; reset when the app updates.
 func (d *Daemon) trustRegistry(h *rules.Harness) map[string]bool {
+	return TrustRegistry(d.Compat, h, d.homes(), d.Now())
+}
+
+// TrustRegistry is the daemon's trustRegistry for a Compat record read from
+// disk (LoadCompat), for commands that look sessions up themselves.
+func TrustRegistry(c *Compat, h *rules.Harness, homes map[string]string, now time.Time) map[string]bool {
 	out := map[string]bool{}
-	if d.Compat == nil {
+	if c == nil || h == nil {
 		return out
 	}
 	for _, a := range h.DesktopApps {
-		dc := d.Compat.Desktop[a.Name]
+		dc := c.Desktop[a.Name]
 		if dc == nil || dc.CoveredVersion == "" {
 			continue
 		}
-		cur := bundledVersion(a, d.homes())
+		cur := bundledVersion(a, homes)
 		switch {
 		case cur != "" && cur == dc.CoveredVersion:
 			out[a.Name] = true
-		case cur == "" && d.Now().Sub(dc.SeenAt) < 14*24*time.Hour:
+		case cur == "" && now.Sub(dc.SeenAt) < 14*24*time.Hour:
 			out[a.Name] = true
 		}
 	}
 	return out
+}
+
+// Homes are the agents' folders as the daemon expands them in the rules.
+func Homes(cfg core.Config) map[string]string {
+	m := cfg.Homes()
+	m["app_support"] = appSupport()
+	return m
+}
+
+// LiveState asks the agent (or the process table) whether j's session is
+// open right now, the way the daemon does before typing into it. Nil when
+// the agent can't be asked.
+func LiveState(p core.Paths, cfg core.Config, r *rules.Rules, j *core.Job) *live.State {
+	if DriverFor(j.Harness).ManagesOwnLifecycle(j) {
+		return nil
+	}
+	h := r.Harness(j.Harness)
+	if h == nil || (h.LiveSessions == nil && len(h.DesktopApps) == 0) || j.SessionID == "" {
+		return nil
+	}
+	bin, _ := deliver.Binary(cfg, h)
+	homes := Homes(cfg)
+	st := live.Default().Lookup(h, live.Query{
+		SessionID: j.SessionID, Cwd: j.Cwd, PID: j.PID, Bin: bin, Homes: homes,
+		Entrypoint: j.Entrypoint, TrustRegistry: TrustRegistry(LoadCompat(p), h, homes, time.Now()),
+	})
+	return &st
 }
 
 // observeExactPID learns whether ev's agent's hooks name the process its own

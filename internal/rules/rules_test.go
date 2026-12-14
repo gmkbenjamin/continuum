@@ -210,6 +210,17 @@ func TestBlockingDialog(t *testing.T) {
   › 1. Yes (y)
     2. No (n)`,
 		"shell confirm": `Overwrite existing file? [y/N]`,
+		"claude model picker": ` Select model
+   Switch between Claude models. Applies to this session and future Claude Code sessions.
+
+   1. Default (recommended)   Opus 5.5 · Most capable for complex work
+   2. Sonnet                  Sonnet 5.5 · Best for everyday tasks
+ ❯ 3. Haiku                   Haiku 5.5 · Fastest for quick answers
+
+ Enter to confirm · Esc to exit`,
+		"picker with only its footer showing": ` ❯ Dark mode
+   Light mode
+ ↑/↓ to navigate · Enter to select`,
 	}
 	for name, screen := range blocked {
 		if r.BlockingDialog(screen) == "" {
@@ -228,6 +239,21 @@ func TestBlockingDialog(t *testing.T) {
 › Ask Codex to do anything
 
   100% context left · ? for shortcuts`,
+		// A prompt someone typed that starts with a number isn't a menu
+		// (a "1." one is taken for one: menus show only their first option
+		// while they draw).
+		"claude prompt echo with a number": `❯ 3. fix the login bug
+
+⏺ Fixed: the session cookie now outlives the redirect.
+
+╭──────────────────────────────────────────────────────────────╮
+│ >                                                              │
+╰──────────────────────────────────────────────────────────────╯`,
+		"codex prompt echo with a number": `› 2) rerun the tests
+
+• All 42 tests pass.
+
+› Ask Codex to do anything`,
 	}
 	for name, screen := range idle {
 		if d := r.BlockingDialog(screen); d != "" {
@@ -330,6 +356,27 @@ func TestCursorAtInputIsPerAgent(t *testing.T) {
 	for name, h := range r.Harnesses {
 		if want := name == "claude" || name == "codex"; h.CursorAtInput != want {
 			t.Errorf("%s: cursor_at_input = %t, want %t", name, h.CursorAtInput, want)
+		}
+	}
+}
+
+// The hint an agent shows in its empty input box isn't a draft.
+func TestInputPlaceholders(t *testing.T) {
+	r := load(t)
+	for _, c := range []struct {
+		harness, text string
+		want          bool
+	}{
+		{"claude", `Try "write a test for <filepath>"`, true},
+		{"claude", "Try harder next time", false},
+		{"codex", "Ask Codex to do anything", true},
+		{"codex", "Implement {feature}", true},
+		{"codex", "Ask Codex to do anything and more", false},
+		{"gemini", "Type your message or @path/to/file", true},
+		{"grok", "Ask Codex to do anything", false},
+	} {
+		if got := r.Harness(c.harness).Placeholder(c.text); got != c.want {
+			t.Errorf("%s %q: %v, want %v", c.harness, c.text, got, c.want)
 		}
 	}
 }
