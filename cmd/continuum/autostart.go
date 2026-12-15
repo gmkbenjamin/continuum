@@ -58,7 +58,7 @@ func cmdDisable(args []string) error {
 	// (launchd, systemd and Task Scheduler stop their job), and launchd kills
 	// it a few seconds later even halfway through typing a resume. Stop it
 	// gracefully first; --keep-running starts it again on its own.
-	wasRunning, stopped := daemonRunning(p), false
+	wasRunning, stopped := anyDaemon(p), false
 	if wasRunning {
 		stopped = stopRunning(p)
 	}

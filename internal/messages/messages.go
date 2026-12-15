@@ -6,7 +6,9 @@
 //  2. a message for the folder the session runs in (the deepest folder wins)
 //  3. a message for the agent (claude, codex, ...)
 //  4. your default message
-//  5. the built-in message
+//  5. with `continuum message random on`, a phrase picked at random (from
+//     the ones you added, else the built-in ones)
+//  6. the built-in message: "continue"
 //
 // Each level can have a separate message for API outages (temporary errors),
 // used instead of the usage-limit one when the stall was an outage.
@@ -18,9 +20,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -31,8 +35,31 @@ import (
 	"github.com/continuum-dev/continuum/internal/store"
 )
 
+// BuiltIn is typed when no message of yours applies and random phrases are
+// off: what a person would type (the rules' resume_prompt, which a rules.json
+// can change per agent, says the same for usage limits).
+const BuiltIn = "continue"
+
 // BuiltInOutage is typed after a temporary API error.
-const BuiltInOutage = "The previous request failed with a temporary API error. Continue the task from where it stopped; do not repeat work that is already complete."
+const BuiltInOutage = BuiltIn
+
+// Phrases are typed at random with `continuum message random on`, where no
+// message of yours applies: the kinds of things a person types, so that a
+// resume doesn't read like a tool's.
+var Phrases = []string{
+	"continue",
+	"carry on",
+	"keep going",
+	"go on",
+	"please continue",
+	"ok, continue",
+	"continue where you left off",
+	"pick up where you left off",
+	"carry on with what you were doing",
+	"let's keep going",
+	"you can continue now",
+	"go ahead and continue",
+}
 
 // MaxLen bounds a message (it is typed into the agent's input box).
 const MaxLen = 4000
@@ -53,6 +80,48 @@ type Messages struct {
 	Default Pair            `json:"default,omitempty"`
 	Agents  map[string]Pair `json:"agents,omitempty"`
 	Rules   []Rule          `json:"sessions,omitempty"`
+	// Random: where no message of yours applies, type a phrase picked at
+	// random (from RandomPhrases, else the built-in Phrases) instead of the
+	// built-in "continue". Applies to usage limits and API errors alike.
+	Random        bool     `json:"random,omitempty"`
+	RandomPhrases []string `json:"random_phrases,omitempty"`
+}
+
+// Pool is what random phrases are picked from: yours, else the built-in ones.
+func (m *Messages) Pool() []string {
+	var out []string
+	for _, p := range m.RandomPhrases {
+		if t, err := Clean(p); err == nil {
+			out = append(out, t)
+		}
+	}
+	if len(out) == 0 {
+		return Phrases
+	}
+	return out
+}
+
+var (
+	pickMu   sync.Mutex
+	lastPick string
+	// randIntN is replaced in tests.
+	randIntN = rand.IntN
+)
+
+// randomPhrase picks from the pool, not the same phrase twice in a row.
+func (m *Messages) randomPhrase() string {
+	pool := m.Pool()
+	if len(pool) == 1 {
+		return pool[0]
+	}
+	pickMu.Lock()
+	defer pickMu.Unlock()
+	i := randIntN(len(pool))
+	if pool[i] == lastPick {
+		i = (i + 1 + randIntN(len(pool)-1)) % len(pool)
+	}
+	lastPick = pool[i]
+	return lastPick
 }
 
 func Path(p core.Paths) string { return filepath.Join(p.Home, "messages.json") }
@@ -176,6 +245,11 @@ func (m *Messages) Resolve(j *core.Job, outage bool, cfg core.Config, r *rules.R
 		c.Text, c.Source = cfg.ResumePrompts[key], "agent "+j.Harness+" (config.json)"
 	} else if t := pick(m.Default); t != "" {
 		c.Text, c.Source = t, "default"
+	} else if m.Random {
+		c.Text, c.Source = m.randomPhrase(), "random"
+		if len(m.RandomPhrases) > 0 {
+			c.Source = "random (yours)"
+		}
 	} else if outage {
 		c.Text, c.Source = BuiltInOutage, "built-in"
 	} else {

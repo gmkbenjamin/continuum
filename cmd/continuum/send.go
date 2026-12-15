@@ -180,6 +180,10 @@ func cmdSend(args []string) (int, error) {
 	if err := p.Ensure(); err != nil {
 		return 0, err
 	}
+	if stoppedByUser(p) && !*dry {
+		// Stopped means nothing of Continuum's types into a session.
+		return 1, errors.New("Continuum is stopped: it types nothing into any session until `continuum start`")
+	}
 	cfg, _ := core.LoadConfig(p.Config)
 	r, err := rules.Cached(p.Rules)
 	if r == nil {
@@ -196,6 +200,10 @@ func cmdSend(args []string) (int, error) {
 		return 0, err
 	}
 	to := target.party()
+	if !cfg.HarnessEnabled(target.harness) {
+		// Turned off: Continuum neither types into it nor runs its command.
+		return 1, fmt.Errorf("%s is turned off in Continuum (`continuum agents on %s`): nothing is typed into its sessions or run for them", sendLabel(r, to, target.name), target.harness)
+	}
 	if isSelf(from, target) {
 		return 0, errors.New("that is this session itself; name another session (see `continuum sessions`)")
 	}

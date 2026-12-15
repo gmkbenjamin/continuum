@@ -303,7 +303,7 @@ func buildSnapshot(
 			ks.Location, ks.PID = nil, 0
 		}
 		if r != nil {
-			if h := r.Harness(s.Harness); h != nil && (pending || now.Sub(s.LastSeen) < 12*time.Hour) && (h.LiveSessions != nil || len(h.DesktopApps) > 0) {
+			if h := r.Harness(s.Harness); h != nil && cfg.HarnessEnabled(s.Harness) && (pending || now.Sub(s.LastSeen) < 12*time.Hour) && (h.LiveSessions != nil || len(h.DesktopApps) > 0) {
 				checkPID := ks.PID
 				if checkPID > 0 {
 					if !proc.Alive(checkPID) {

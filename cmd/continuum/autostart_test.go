@@ -128,14 +128,14 @@ func TestInteractiveAutostart(t *testing.T) {
 	f := stubService(t)
 	f.loginItem = 1
 	p := writeInstall(t, daemon.Install{Bin: "/x/continuum", Service: true, Version: core.Version})
-	out := runScript(t, "7\n2\n\nq\n") // daemon menu → turn auto-start off
+	out := runScript(t, "8\n2\n\nq\n") // daemon menu → turn auto-start off
 	if cfg, _ := core.LoadConfig(p.Config); cfg.AutostartEnabled() || f.loginItem != 0 {
 		t.Fatalf("not disabled:\n%s", out)
 	}
 	if !strings.Contains(out, "auto-start off") {
 		t.Fatalf("menu doesn't show it:\n%s", out)
 	}
-	runScript(t, "7\n2\n\nq\n") // and back on
+	runScript(t, "8\n2\n\nq\n") // and back on
 	if cfg, _ := core.LoadConfig(p.Config); !cfg.AutostartEnabled() || f.loginItem != 1 {
 		t.Fatal("not enabled again")
 	}

@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-var Version = "0.23.1"
+var Version = "0.24.0"
 
 // Location says where an agent is running so input can be delivered to it
 // without focusing any window.
@@ -270,6 +270,32 @@ func GetPaths() Paths {
 	}
 }
 
+// Stopped is the note `continuum stop` leaves: hooks don't start the daemon
+// again, and wrappers type nothing, until `continuum start` (or the next
+// login) removes it. It holds the time of the stop.
+func (p Paths) Stopped() string { return filepath.Join(p.Home, "stopped") }
+
+// AgentsOff holds an empty file named after each agent turned off with
+// `continuum agents`, for the shell hook: a terminal opened before the agent
+// was turned off then runs it directly, without starting Continuum.
+func (p Paths) AgentsOff() string { return filepath.Join(p.Home, "agents-off") }
+
+// StoppedSince reports whether Continuum was stopped with `continuum stop`,
+// and when.
+func StoppedSince(p Paths) (time.Time, bool) {
+	data, err := os.ReadFile(p.Stopped())
+	if err != nil {
+		return time.Time{}, false
+	}
+	if t, err := time.Parse(time.RFC3339, strings.TrimSpace(string(data))); err == nil {
+		return t, true
+	}
+	if st, err := os.Stat(p.Stopped()); err == nil {
+		return st.ModTime(), true
+	}
+	return time.Time{}, true
+}
+
 func (p Paths) Ensure() error {
 	for _, d := range []string{p.Home, p.Spool, p.Wrappers} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
@@ -284,7 +310,7 @@ func (p Paths) Ensure() error {
 type Config struct {
 	Enabled          *bool             `json:"enabled,omitempty"`
 	DryRun           bool              `json:"dry_run,omitempty"`
-	Harnesses        map[string]bool   `json:"harnesses,omitempty"` // enable/disable per harness
+	Harnesses        map[string]bool   `json:"harnesses,omitempty"` // enable/disable per harness; "*" for the rest
 	ResumePrompts    map[string]string `json:"resume_prompts,omitempty"`
 	DelayAfterReset  *int              `json:"delay_after_reset_seconds,omitempty"`
 	NativeGrace      map[string]int    `json:"native_grace_seconds,omitempty"`
@@ -426,11 +452,29 @@ func (c Config) BackgroundResumesAllowed() bool { return b(c.BackgroundResumes, 
 func (c Config) KeepAwake() time.Duration       { return time.Duration(i(c.KeepAwakeHours, 8)) * time.Hour }
 func (c Config) MaxWait() time.Duration         { return time.Duration(i(c.MaxWaitHours, 24*8)) * time.Hour }
 func (c Config) CatchUp() time.Duration         { return time.Duration(i(c.CatchUpHours, 12)) * time.Hour }
+
+// AllAgents is the "harnesses" key for every agent not named there: with
+// {"*": false, "claude": true} Continuum covers Claude Code only, and agents
+// added later stay off until you turn them on.
+const AllAgents = "*"
+
+// HarnessEnabled: Continuum covers this agent (config "harnesses", set with
+// `continuum agents`).
 func (c Config) HarnessEnabled(h string) bool {
 	if v, ok := c.Harnesses[h]; ok {
 		return v
 	}
+	if v, ok := c.Harnesses[AllAgents]; ok {
+		return v
+	}
 	return true
+}
+
+// AgentsChosen: only the agents turned on by name are covered (`continuum
+// agents only ...`), not every agent.
+func (c Config) AgentsChosen() bool {
+	v, ok := c.Harnesses[AllAgents]
+	return ok && !v
 }
 
 func (c Config) StrategyOrder() []string {

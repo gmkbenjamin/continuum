@@ -3,7 +3,7 @@
   "_comment": "Continuum detection and delivery rules. Everything an agent update could change lives here, not in code. Override or extend any part in ~/.continuum/rules.json; entries are merged by name.",
 
   "defaults": {
-    "resume_prompt": "Your usage limit has reset. Continue the task you were working on when the limit was reached; do not repeat work that is already complete.",
+    "resume_prompt": "continue",
     "delay_after_reset_seconds": 60,
     "native_grace_seconds": 0,
     "transient_backoff_seconds": [120, 300, 900, 1800, 3600],

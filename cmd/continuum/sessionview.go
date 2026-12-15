@@ -68,6 +68,9 @@ func sessionRows(window time.Duration, includeParked bool) []sessionRow {
 		if !s.Open && !showJob && (window <= 0 || now.Sub(s.LastSeen) > window) {
 			continue
 		}
+		if !cfg.HarnessEnabled(s.Harness) && !showJob {
+			continue // an agent Continuum doesn't cover (`continuum agents`)
+		}
 		s.ResumesClosed = resumesClosed(r, cfg, s.Harness)
 		s.Background = cfg.BackgroundResumesAllowed()
 		probe := &core.Job{Harness: s.Harness, SessionID: s.ID, Cwd: s.Cwd, Location: s.Location}
@@ -80,6 +83,11 @@ func sessionRows(window time.Duration, includeParked bool) []sessionRow {
 			row.Agent = r.Harness(s.Harness).DisplayName
 		}
 		row.State, row.Detail = sessionState(s, j, covered, now)
+		if !cfg.HarnessEnabled(s.Harness) {
+			// A resume that was waiting when the agent was turned off.
+			row.Covered = false
+			row.Detail += " · on hold: " + row.Agent + " is turned off (`continuum agents on " + s.Harness + "`)"
+		}
 		row.Where = sessionWhere(s, r)
 		if s.Location != nil && s.Location.Kind == "wrapper" {
 			row.Wrapper = s.Location.Target
@@ -111,7 +119,7 @@ func wrapperRows(wrappers []daemon.SnapshotWrapper, cfg core.Config, r *rules.Ru
 	}
 	var rows []sessionRow
 	for _, w := range wrappers {
-		if seen[w.ID] {
+		if seen[w.ID] || !cfg.HarnessEnabled(w.Harness) {
 			continue
 		}
 		loc := &core.Location{Kind: "wrapper", Target: w.ID}

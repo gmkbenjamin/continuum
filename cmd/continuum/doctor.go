@@ -101,8 +101,19 @@ func cmdDoctor() int {
 	}
 
 	fmt.Println("\nAgents")
+	if len(cfg.Harnesses) > 0 {
+		fmt.Printf("  · Continuum covers %s (`continuum agents`)\n", agentsSummary(cfg, r))
+	}
 	for _, t := range hooks.Targets(cfg) {
 		h := r.Harness(t.Harness)
+		if !cfg.HarnessEnabled(t.Harness) {
+			if inst, _ := hooks.Installed(t); inst {
+				warn("%s: turned off, but its hooks are still in %s: `continuum update` removes them", h.DisplayName, t.Path)
+			} else if _, err := deliver.Installed(cfg, h); err == nil {
+				fmt.Printf("  · %s: turned off, left alone (`continuum agents on %s`)\n", h.DisplayName, t.Harness)
+			}
+			continue
+		}
 		bin, err := deliver.Binary(cfg, h)
 		if err != nil {
 			warn("%s: not installed", h.DisplayName)
@@ -231,6 +242,10 @@ func cmdDoctor() int {
 		}
 		bin, err := proc.LookPath(h.Binary)
 		if err != nil {
+			continue
+		}
+		if !cfg.HarnessEnabled(name) {
+			fmt.Printf("  · %s (%s): turned off, left alone (`continuum agents on %s`)\n", h.DisplayName, bin, name)
 			continue
 		}
 		others++

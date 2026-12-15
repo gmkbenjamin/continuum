@@ -509,6 +509,24 @@ func TestHookStartsNoProgram(t *testing.T) {
 	}
 }
 
+// A hook still loaded in a session of an agent turned off with `continuum
+// agents` reports nothing and starts no daemon.
+func TestHookOfAnAgentThatIsOffReportsNothing(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("CONTINUUM_HOME", home)
+	os.WriteFile(filepath.Join(home, "config.json"), []byte(`{"log_level": "debug", "harnesses": {"*": false, "codex": true}}`), 0o600)
+	in := `{"hook_event_name":"StopFailure","session_id":"s","cwd":"/tmp","error":"rate_limit","error_details":"You've hit your usage limit · resets 5pm"}`
+	if Handle("claude", strings.NewReader(in), []string{"CLAUDE_PID=" + strconv.Itoa(os.Getppid())}) {
+		t.Fatal("reported a limit for an agent that is off")
+	}
+	if entries, _ := os.ReadDir(filepath.Join(home, "spool")); len(entries) != 0 {
+		t.Fatalf("spooled %d event(s)", len(entries))
+	}
+	if log, _ := os.ReadFile(filepath.Join(home, "hooks.log")); !strings.Contains(string(log), "agent turned off") {
+		t.Fatalf("hooks.log doesn't say why:\n%s", log)
+	}
+}
+
 func TestStopFailurePrefersErrorDetailsOverAssistantProse(t *testing.T) {
 	r := loadRules(t)
 	ev, ok := BuildEvent(r, "claude", Input{

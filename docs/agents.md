@@ -139,6 +139,31 @@ messages arriving concurrently can also enter the queue.
 [OpenCode server setup](https://opencode.ai/docs/cli/web) ·
 [OpenCode session API](https://opencode.ai/docs/api#session)
 
+## Covering only some agents
+
+Continuum covers every agent above by default. To cover only the ones you use:
+
+```sh
+continuum agents only claude      # Claude Code only; agents installed later stay off
+continuum agents off codex agy    # or: every agent except these
+continuum agents                  # what's installed here, and what's covered
+continuum agents all              # back to every agent
+```
+
+An agent that is off is left alone: Continuum takes its hooks and skill out of the
+agent's folder (`~/.codex/hooks.json`, `~/.gemini/config/hooks.json`, ...), the shell
+hook stops wrapping its command, and the daemon neither watches nor resumes its
+sessions. Nothing of Continuum's runs it or attaches to it: a terminal opened before
+you turned it off runs it directly, without starting Continuum (a file named after
+the agent in `~/.continuum/agents-off` tells the shell hook), `continuum send` refuses
+its sessions, and the daemon, `status`, `sessions`, `doctor` and `diagnose` never run
+its program (not even `--help` or its session list). A session started before you
+turned it off keeps its wrapper, which is its terminal, until it exits; nothing is
+typed into it. Grok Build and Cursor also run Claude Code's hooks: with Claude Code on
+and them off, that hook starts in their sessions and does nothing. `install`,
+`update` and the daemon don't add the hooks back until you turn the agent on again.
+The choice is saved as `"harnesses"` in `~/.continuum/config.json`.
+
 ## Shell hook: "default" and "opt-in"
 
 The shell hook wraps the commands marked *default* when they're installed. Commands marked

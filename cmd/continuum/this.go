@@ -333,7 +333,9 @@ func cmdThis(args []string) error {
 	fmt.Printf("This session: %s · %s · %s\n", row.Agent, name, tildePath(folder))
 	fmt.Printf("  state:    %s\n", row.Detail)
 	fmt.Printf("  where:    %s\n", row.Where)
-	if row.Covered {
+	if !cfg.HarnessEnabled(h.Harness) {
+		fmt.Printf("  resumes:  no: Continuum is turned off for %s (`continuum agents on %s`)\n", row.Agent, h.Harness)
+	} else if row.Covered {
 		fmt.Println("  resumes:  yes, when a limit resets or an API error passes")
 	} else {
 		fmt.Println("  resumes:  no (`continuum include this`, or `continuum choose this`)")

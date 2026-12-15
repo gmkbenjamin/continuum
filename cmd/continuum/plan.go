@@ -151,6 +151,9 @@ func installTargets(o installOptions, cfg core.Config, r *rules.Rules) []hooks.T
 	}
 	var out []hooks.Target
 	for _, t := range hooks.Targets(cfg) {
+		if !cfg.HarnessEnabled(t.Harness) {
+			continue // not covered (`continuum agents`): its folder is left alone
+		}
 		if len(want) > 0 && !want[t.Harness] {
 			continue
 		}
@@ -234,6 +237,19 @@ func installPlanItems(o installOptions, p core.Paths, cfg core.Config, r *rules.
 		}
 		items = append(items, it)
 	}
+	// Agents Continuum doesn't cover: hooks an earlier install added to
+	// their folders come out.
+	for _, t := range hooks.Targets(cfg) {
+		if cfg.HarnessEnabled(t.Harness) {
+			continue
+		}
+		if st, _ := hooks.Status(t, ""); st == hooks.StateMissing {
+			continue
+		}
+		items = append(items, planItem{Action: "change", What: r.Harness(t.Harness).DisplayName + " hooks", Path: t.Path,
+			Purpose: "removes Continuum's hooks: you turned this agent off (`continuum agents`)",
+			Notes:   []string{"your own settings and hooks stay; if nothing else changed since install, the file goes back to its exact original bytes"}})
+	}
 
 	if o.Shell {
 		for _, rc := range shellRCs() {
@@ -265,6 +281,11 @@ func installPlanItems(o installOptions, p core.Paths, cfg core.Config, r *rules.
 			}
 		}
 	} else if r != nil {
+		for _, c := range skillCandidates(cfg) {
+			if !cfg.HarnessEnabled(c.harness) && ourSkill(c.dir) {
+				items = append(items, planItem{Action: "remove", What: "agent skill", Path: skillFile(c.dir), Purpose: "Continuum's skill, from an agent you turned off (`continuum agents`)"})
+			}
+		}
 		for _, t := range skillTargets(cfg, r) {
 			act := "create"
 			switch {
@@ -345,6 +366,18 @@ func hookCommandNames() []string {
 var installFooter = []string{
 	"Continuum monitors sessions locally. Codex quota checks read account limits without starting a model turn.",
 	"Everything above is undone by `continuum uninstall`.",
+}
+
+// installFooterFor adds which agents are covered, and how to change it.
+func installFooterFor(cfg core.Config, r *rules.Rules) []string {
+	out := append([]string(nil), installFooter...)
+	if r == nil {
+		return out
+	}
+	if len(cfg.Harnesses) == 0 {
+		return append(out, "Continuum covers every agent. To cover only some: `continuum install --agents claude`, or later `continuum agents only claude`.")
+	}
+	return append(out, "Continuum covers "+agentsSummary(cfg, r)+"; `continuum agents` changes it.")
 }
 
 // uninstallPlanItems lists everything uninstall will remove (and keep).

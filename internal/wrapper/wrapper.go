@@ -389,6 +389,11 @@ func Run(o Options) (int, error) {
 		reported := map[string]bool{} // signature -> reported in current turn
 		var seenGen uint64
 		stalled := false
+		// `continuum stop`: this wrapper types nothing more until
+		// `continuum start`. It stays, as the agent's terminal, and the agent
+		// keeps running: a wrapper ends only with its agent.
+		var stoppedCheck time.Time
+		wasStopped := false
 		tick := time.NewTicker(500 * time.Millisecond)
 		defer tick.Stop()
 		for {
@@ -397,11 +402,32 @@ func Run(o Options) (int, error) {
 				return
 			case <-tick.C:
 			}
+			if time.Since(stoppedCheck) >= stoppedEvery {
+				stoppedCheck = time.Now()
+				if _, now := core.StoppedSince(p); now != wasStopped {
+					wasStopped = now
+					if now {
+						wlog.infof("Continuum was stopped: typing nothing into this session until `continuum start`; the agent keeps running")
+					} else {
+						wlog.infof("Continuum started again: resumes and messages are typed again")
+					}
+				}
+			}
 			// Deliveries from the daemon.
 			for _, req := range readInbox(inbox) {
 				claimed := req.path + ".inflight"
 				if err := os.Rename(req.path, claimed); err != nil {
 					continue // the daemon withdrew the request
+				}
+				if afterStop(p, req.At) {
+					// Asked after the stop (a daemon that didn't hold the
+					// lock, an older `continuum send`): declined untyped. A
+					// request from before is typed: the daemon is finishing
+					// it, and never stops a resume halfway.
+					_ = os.WriteFile(filepath.Join(inbox, req.ID+".rejected"), []byte(stoppedNote), 0o600)
+					wlog.infof("request %s: declined, nothing typed: Continuum is stopped", req.ID)
+					os.Remove(claimed)
+					continue
 				}
 				// What the decision was based on, for wrapper.log (sizes
 				// and flags only, never the text).
@@ -954,6 +980,23 @@ func forget(screen string, stale map[string]int) {
 
 func normalise(s string) string {
 	return strings.Join(strings.Fields(s), " ")
+}
+
+// stoppedEvery: how often a wrapper looks for `continuum stop`'s note, to
+// say so in wrapper.log. Each request is checked against it as it comes.
+const stoppedEvery = 2 * time.Second
+
+const stoppedNote = "Continuum is stopped (`continuum stop`); nothing is typed until `continuum start`"
+
+// afterStop: Continuum is stopped, and the request (sent at "at", RFC 3339)
+// came after the stop.
+func afterStop(p core.Paths, at string) bool {
+	since, stopped := core.StoppedSince(p)
+	if !stopped {
+		return false
+	}
+	sent, err := time.Parse(time.RFC3339, at)
+	return err != nil || since.IsZero() || sent.After(since)
 }
 
 type inboxRequest struct {

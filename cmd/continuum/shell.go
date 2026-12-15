@@ -153,15 +153,21 @@ func shellBlock(shell, bin string) (string, error) {
 
 // shellFunctions is what `continuum shell-init` prints: one wrapper function
 // per agent command.
+//
+// An agent turned off after the shell started (a file of its name in
+// AgentsOff) runs directly, without starting Continuum at all: on Windows,
+// `continuum run` could only start it as its child.
 func shellFunctions(shell, bin string, agents []hookAgent) (string, error) {
 	var b strings.Builder
+	off := core.GetPaths().AgentsOff()
 	switch shell {
 	case "zsh", "bash", "sh":
 		b.WriteString("# continuum shell-init " + shell + "\n")
 		b.WriteString("__continuum_bin=" + shQuote(bin) + "\n")
+		b.WriteString("__continuum_off=" + shQuote(off) + "\n")
 		b.WriteString("__continuum_run() {\n")
 		b.WriteString("  local __h=\"$1\"; shift\n")
-		b.WriteString("  if [ -z \"${CONTINUUM_WRAPPER_ID:-}\" ] && [ -z \"${CONTINUUM_NO_WRAP:-}\" ] && [ -t 0 ] && [ -t 1 ] && [ -x \"$__continuum_bin\" ]; then\n")
+		b.WriteString("  if [ -z \"${CONTINUUM_WRAPPER_ID:-}\" ] && [ -z \"${CONTINUUM_NO_WRAP:-}\" ] && [ -t 0 ] && [ -t 1 ] && [ -x \"$__continuum_bin\" ] && [ ! -e \"$__continuum_off/$__h\" ]; then\n")
 		b.WriteString("    \"$__continuum_bin\" run --auto --harness \"$__h\" -- \"$@\"\n")
 		b.WriteString("  else\n")
 		b.WriteString("    command \"$@\"\n")
@@ -173,9 +179,10 @@ func shellFunctions(shell, bin string, agents []hookAgent) (string, error) {
 	case "fish":
 		b.WriteString("# continuum shell-init fish\n")
 		b.WriteString("set -g __continuum_bin " + shQuote(bin) + "\n")
+		b.WriteString("set -g __continuum_off " + shQuote(off) + "\n")
 		for _, a := range agents {
 			fmt.Fprintf(&b, "function %s --wraps %s\n", a.Command, a.Command)
-			b.WriteString("    if test -z \"$CONTINUUM_WRAPPER_ID\" -a -z \"$CONTINUUM_NO_WRAP\" -a -x \"$__continuum_bin\"; and isatty stdin; and isatty stdout\n")
+			fmt.Fprintf(&b, "    if test -z \"$CONTINUUM_WRAPPER_ID\" -a -z \"$CONTINUUM_NO_WRAP\" -a -x \"$__continuum_bin\" -a ! -e \"$__continuum_off/%s\"; and isatty stdin; and isatty stdout\n", a.Harness)
 			fmt.Fprintf(&b, "        $__continuum_bin run --auto --harness %s -- %s $argv\n", a.Harness, a.Command)
 			b.WriteString("    else\n")
 			fmt.Fprintf(&b, "        command %s $argv\n", a.Command)
@@ -184,9 +191,10 @@ func shellFunctions(shell, bin string, agents []hookAgent) (string, error) {
 	case "pwsh", "powershell":
 		b.WriteString("# continuum shell-init " + shell + "\n")
 		b.WriteString("$global:__continuum_bin = " + psQuote(bin) + "\n")
+		b.WriteString("$global:__continuum_off = " + psQuote(off) + "\n")
 		b.WriteString("function global:__continuum_run {\n")
 		b.WriteString("    param([string]$Harness, [string]$Command, [object[]]$Rest)\n")
-		b.WriteString("    if (-not $env:CONTINUUM_WRAPPER_ID -and -not $env:CONTINUUM_NO_WRAP -and -not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected -and $global:__continuum_bin -and (Test-Path -LiteralPath $global:__continuum_bin)) {\n")
+		b.WriteString("    if (-not $env:CONTINUUM_WRAPPER_ID -and -not $env:CONTINUUM_NO_WRAP -and -not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected -and $global:__continuum_bin -and (Test-Path -LiteralPath $global:__continuum_bin) -and -not (Test-Path -LiteralPath (Join-Path $global:__continuum_off $Harness))) {\n")
 		b.WriteString("        & $global:__continuum_bin run --auto --harness $Harness -- $Command @Rest\n")
 		b.WriteString("    } else {\n")
 		b.WriteString("        $__real = Get-Command -Name $Command -CommandType Application,ExternalScript -ErrorAction SilentlyContinue | Select-Object -First 1\n")
@@ -462,6 +470,7 @@ func cmdShellInit(args []string) error {
 	if shell == "" || shell == "." || shell == "-h" || shell == "--help" {
 		return errors.New("usage: continuum shell-init zsh|bash|fish|pwsh|powershell")
 	}
+	syncAgentsOff(core.GetPaths()) // each new shell keeps them current
 	out, err := shellFunctions(shell, self(), shellHookAgents())
 	if err != nil {
 		return err

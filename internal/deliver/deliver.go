@@ -587,7 +587,23 @@ func Supported(bin string, cmd rules.NativeCommand) (bool, string) {
 }
 
 // Binary resolves the agent's executable.
+//
+// An agent turned off with `continuum agents` has none: nothing of
+// Continuum's runs its program, not even for --help or its session list.
+// Installed answers whether it is installed.
 func Binary(c core.Config, h *rules.Harness) (string, error) {
+	if h != nil && !c.HarnessEnabled(h.Name) {
+		return "", ErrTurnedOff
+	}
+	return Installed(c, h)
+}
+
+// ErrTurnedOff: the agent is turned off with `continuum agents`.
+var ErrTurnedOff = errors.New("turned off in Continuum (`continuum agents`)")
+
+// Installed finds the agent's program on PATH, without running it, even for
+// an agent that is turned off: only to say whether it is installed here.
+func Installed(c core.Config, h *rules.Harness) (string, error) {
 	name := h.Binary
 	if v, ok := c.Binaries[h.Name]; ok && v != "" {
 		name = v

@@ -51,8 +51,10 @@ func runDaemon(o daemonOptions) error {
 		return err
 	}
 	defer lock.Close()
-	if launchedByService() {
-		// Started at login: `continuum stop` lasted until now.
+	if launchedByService() || o.Watch || term.IsTerminal(int(os.Stdin.Fd())) {
+		// Started at login, or by you (`continuum watch`, or `continuum
+		// daemon` in a terminal): `continuum stop` lasted until now, and its
+		// wrappers would otherwise go on typing nothing.
 		_ = os.Remove(stoppedPath(p))
 	}
 	exportAgentHomes(cfg)
@@ -204,7 +206,7 @@ func cmdWatch(args []string) error {
 		return err
 	}
 	p := core.GetPaths()
-	if daemonRunning(p) && *takeover {
+	if *takeover && anyDaemon(p) {
 		if !stopDaemon(p) {
 			return errors.New("the background daemon hasn't stopped yet: it is finishing a resume. Try again in a minute")
 		}
@@ -313,11 +315,11 @@ func rulesOrNil(p core.Paths) *rules.Rules {
 
 // `continuum stop` leaves a note so that hooks don't start the daemon again
 // straight away. `continuum start`, and the start at the next login, remove it.
-func stoppedPath(p core.Paths) string { return filepath.Join(p.Home, "stopped") }
+func stoppedPath(p core.Paths) string { return p.Stopped() }
 
 func stoppedByUser(p core.Paths) bool {
-	_, err := os.Stat(stoppedPath(p))
-	return err == nil
+	_, stopped := core.StoppedSince(p)
+	return stopped
 }
 
 // launchedByService: started by launchd or systemd (at login), not by hand.

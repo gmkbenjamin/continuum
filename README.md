@@ -16,7 +16,7 @@ prompt to your agent and the resumed turn uses your plan or API credits as usual
 ```
 You've hit your session limit · resets 10am
                                   ⋮   (Continuum waits)
-10:01  › Your usage limit has reset. Continue the task you were working on…
+10:01  › continue
 ```
 
 - **Any terminal:** Terminal, iTerm2, Ghostty, VS Code, tmux, screen, zellij, Rex, and more.
@@ -96,7 +96,22 @@ continuum disable           # no auto-start at all (`continuum enable` undoes it
 ```
 
 Stopping Continuum never stops your agent sessions, including those it resumed in
-the background. `update` leaves a daemon you stopped stopped.
+the background. Sessions under its wrapper (`continuum run`) keep running too: the
+wrapper is their terminal, so it stays until the agent exits, and types nothing into
+them until `continuum start`. `update` leaves a daemon you stopped stopped.
+
+**Choose agents.** Every agent is covered unless you pick some. An agent that is off
+is left alone: no hooks or skill in its folder, no shell hook, no resumes, and
+Continuum never runs it or starts it as a child process.
+
+```sh
+continuum agents                  # which agents are installed, and which are covered
+continuum agents only claude      # just Claude Code; agents installed later stay off
+continuum agents off codex agy    # every agent except these
+continuum agents all              # every agent again
+```
+
+`continuum install --agents claude` chooses at install time.
 
 **Choose sessions.** Every session is covered unless you narrow it:
 
@@ -107,12 +122,22 @@ continuum exclude <name|folder>   # …or never these
 continuum scope all
 ```
 
-**Resume messages.** Change what's typed, for everything or one agent, folder or
-session (`{agent}` and `{folder}` are filled in):
+**Resume messages.** Continuum types `continue`. Change what's typed, for everything
+or one agent, folder or session (`{agent}` and `{folder}` are filled in):
 
 ```sh
 continuum message set "Limit reset. Re-read the plan, then continue in {folder}."
 continuum message set --session api-refactor "Finish the migration only, then stop."
+```
+
+Or have it pick a phrase at random each time, so a resume reads like something you
+typed ("carry on", "keep going", "pick up where you left off", …), from the built-in
+phrases or your own:
+
+```sh
+continuum message random on
+continuum message random add "ok, back to it"   # once you add one, only yours are used
+continuum message random off                    # back to "continue"
 ```
 
 ## Send a session a message

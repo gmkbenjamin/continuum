@@ -123,8 +123,16 @@ func cmdDiagnose(args []string) error {
 
 	w("\n## Agents")
 	if r != nil {
+		if len(cfg.Harnesses) > 0 {
+			w("- covered: %s", agentsSummary(cfg, r))
+		}
 		for _, t := range hooks.Targets(cfg) {
 			h := r.Harness(t.Harness)
+			if !cfg.HarnessEnabled(t.Harness) {
+				st, _ := hooks.Status(t, "")
+				w("- %s: turned off (hooks %s); not run", h.DisplayName, st)
+				continue
+			}
 			bin, err := deliver.Binary(cfg, h)
 			if err != nil {
 				w("- %s: not installed", h.DisplayName)

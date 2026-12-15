@@ -82,7 +82,7 @@ fi
 "$CONTINUUM_BIN" daemon >"$WORK/daemon.out" 2>&1 &
 DAEMON_PID=$!
 
-PROMPT_PREFIX="Your usage limit has reset"
+PROMPT_PREFIX="continue"
 pass=0; fail=0; skipped=()
 declare -a NAMES=()
 

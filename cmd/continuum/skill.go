@@ -96,21 +96,29 @@ type skillTarget struct {
 	Dir   string // .../skills/continuum
 }
 
-// skillTargets lists the installed agents that read skills.
-func skillTargets(cfg core.Config, r *rules.Rules) []skillTarget {
-	cands := []struct{ harness, dir string }{
-		{"claude", filepath.Join(cfg.ClaudeDir(), "skills")},
-		{"codex", filepath.Join(cfg.CodexDir(), "skills")},
-		{"antigravity", filepath.Join(cfg.AntigravityConfigDir(), "skills")},
+// skillCandidate is where one agent reads skills: dir is .../skills/continuum.
+type skillCandidate struct{ harness, dir string }
+
+// skillCandidates: every agent folder Continuum may put its skill in.
+func skillCandidates(cfg core.Config) []skillCandidate {
+	return []skillCandidate{
+		{"claude", filepath.Join(cfg.ClaudeDir(), "skills", "continuum")},
+		{"codex", filepath.Join(cfg.CodexDir(), "skills", "continuum")},
+		{"antigravity", filepath.Join(cfg.AntigravityConfigDir(), "skills", "continuum")},
 	}
+}
+
+// skillTargets lists the installed agents that read skills (and that
+// Continuum covers: see `continuum agents`).
+func skillTargets(cfg core.Config, r *rules.Rules) []skillTarget {
 	var out []skillTarget
-	for _, c := range cands {
+	for _, c := range skillCandidates(cfg) {
 		h := r.Harness(c.harness)
 		if h == nil || !cfg.HarnessEnabled(c.harness) {
 			continue
 		}
 		_, binErr := deliver.Binary(cfg, h)
-		_, dirErr := os.Stat(filepath.Dir(c.dir))
+		_, dirErr := os.Stat(filepath.Dir(filepath.Dir(c.dir)))
 		if binErr != nil && dirErr != nil {
 			continue // the agent isn't installed
 		}
@@ -118,7 +126,7 @@ func skillTargets(cfg core.Config, r *rules.Rules) []skillTarget {
 		if c.harness == "claude" {
 			name += " (and Grok Build, Muse Code, the Cursor CLI and opencode, which read its skills)"
 		}
-		out = append(out, skillTarget{Agent: name, Dir: filepath.Join(c.dir, "continuum")})
+		out = append(out, skillTarget{Agent: name, Dir: c.dir})
 	}
 	return out
 }
@@ -126,11 +134,11 @@ func skillTargets(cfg core.Config, r *rules.Rules) []skillTarget {
 // allSkillDirs: every place Continuum may have put its skill, installed
 // agents or not (for uninstall).
 func allSkillDirs(cfg core.Config) []string {
-	return []string{
-		filepath.Join(cfg.ClaudeDir(), "skills", "continuum"),
-		filepath.Join(cfg.CodexDir(), "skills", "continuum"),
-		filepath.Join(cfg.AntigravityConfigDir(), "skills", "continuum"),
+	var out []string
+	for _, c := range skillCandidates(cfg) {
+		out = append(out, c.dir)
 	}
+	return out
 }
 
 func skillFile(dir string) string { return filepath.Join(dir, "SKILL.md") }

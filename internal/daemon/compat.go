@@ -224,8 +224,8 @@ func Homes(cfg core.Config) map[string]string {
 // open right now, the way the daemon does before typing into it. Nil when
 // the agent can't be asked.
 func LiveState(p core.Paths, cfg core.Config, r *rules.Rules, j *core.Job) *live.State {
-	if DriverFor(j.Harness).ManagesOwnLifecycle(j) {
-		return nil
+	if !cfg.HarnessEnabled(j.Harness) || DriverFor(j.Harness).ManagesOwnLifecycle(j) {
+		return nil // turned off (`continuum agents`): never ask it anything
 	}
 	h := r.Harness(j.Harness)
 	if h == nil || (h.LiveSessions == nil && len(h.DesktopApps) == 0) || j.SessionID == "" {
@@ -338,9 +338,10 @@ func (d *Daemon) observeDesktop() {
 
 // repairHooks rewrites Continuum's hooks in t.Path when they are missing or
 // outdated, for agents the user installed hooks for (not when Continuum is
-// switched off: then it leaves settings files alone).
+// switched off, or the agent is (`continuum agents`): then it leaves settings
+// files alone).
 func (d *Daemon) repairHooks(t hooks.Target, inst *Install, installed bool) []string {
-	if !installed || !d.Config.IsEnabled() || !containsStr(inst.Hooks, t.Harness) {
+	if !installed || !d.Config.IsEnabled() || !d.Config.HarnessEnabled(t.Harness) || !containsStr(inst.Hooks, t.Harness) {
 		return nil
 	}
 	st, _ := hooks.Status(t, inst.Bin)
@@ -385,6 +386,9 @@ func (d *Daemon) checkCompat(force bool) {
 	}
 	inst, installed := LoadInstall(d.Paths)
 	for _, t := range hooks.Targets(d.Config) {
+		if !d.Config.HarnessEnabled(t.Harness) {
+			continue // not covered: nothing to check or tell about it
+		}
 		h := d.Rules.Harness(t.Harness)
 		bin, err := deliver.Binary(d.Config, h)
 		if err != nil {

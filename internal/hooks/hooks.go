@@ -468,6 +468,13 @@ func Handle(harness string, stdin io.Reader, environ []string) bool {
 			harness = other
 		}
 	}
+	if cfg, err := core.LoadConfig(p.Config); err == nil && !cfg.HarnessEnabled(harness) {
+		// Turned off with `continuum agents` (its hooks may still be loaded
+		// in a session that started before): nothing to report, and no
+		// daemon to start.
+		debugHook(p, harness, eventName+": agent turned off (`continuum agents`); ignored")
+		return false
+	}
 	if n := captureReply(p, r, harness, in, env, at); n > 0 {
 		debugHook(p, harness, fmt.Sprintf("%s: recorded the reply for %d message(s) sent with continuum send", eventName, n))
 	}

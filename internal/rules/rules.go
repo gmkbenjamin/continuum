@@ -604,7 +604,7 @@ func (r *Rules) compile() error {
 		r.Defaults.TailLines = 40
 	}
 	if r.Defaults.ResumePrompt == "" {
-		r.Defaults.ResumePrompt = "Continue."
+		r.Defaults.ResumePrompt = "continue"
 	}
 	if len(r.Defaults.TransientBackoffSeconds) == 0 {
 		r.Defaults.TransientBackoffSeconds = []int{120, 300, 900, 1800, 3600}

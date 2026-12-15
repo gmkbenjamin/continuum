@@ -129,13 +129,14 @@ func runInteractive(in *bufio.Reader, out io.Writer) error {
 			{{"2", "S&essions: choose, exclude, set a message, resume now"}},
 			{{"3", "Resume &messages"}},
 			{{"4", "S&cope: which sessions are resumed (now: " + scopeNow + ")"}},
-			{{"5", "Wait for an agent's own resume (&grace)"}},
-			{{"6", "&Watch live in this terminal"}},
-			{{"7", "Start, stop or turn off &auto-start (now: " + daemonSummary(p) + ")"}},
-			{{"8", "Check everything (&doctor)"}},
-			{{"9", "&History: recent limits and resumes"}},
-			{{"10", "Recent &log"}},
-			{{"11", "&Install, update or uninstall"}},
+			{{"5", "Agen&ts: which coding agents are covered (now: " + agentsNow(p) + ")"}},
+			{{"6", "Wait for an agent's own resume (&grace)"}},
+			{{"7", "&Watch live in this terminal"}},
+			{{"8", "Start, stop or turn off &auto-start (now: " + daemonSummary(p) + ")"}},
+			{{"9", "Check everything (&doctor)"}},
+			{{"10", "&History: recent limits and resumes"}},
+			{{"11", "Recent &log"}},
+			{{"12", "&Install, update or uninstall"}},
 			{{"q", "Quit"}},
 		}
 		t.showMenu(menu...)
@@ -150,22 +151,24 @@ func runInteractive(in *bufio.Reader, out io.Writer) error {
 		case "4":
 			t.scope()
 		case "5":
-			t.grace()
+			t.agents()
 		case "6":
+			t.grace()
+		case "7":
 			fmt.Fprintln(out, "\nWatching. Press Ctrl+C to come back to the menu.")
 			t.report(cmdWatch(nil))
-		case "7":
-			t.daemonMenu()
 		case "8":
+			t.daemonMenu()
+		case "9":
 			cmdDoctor()
 			t.pause()
-		case "9":
+		case "10":
 			t.report(cmdHistory(nil))
 			t.pause()
-		case "10":
+		case "11":
 			t.report(cmdLogs([]string{"-n", "40"}))
 			t.pause()
-		case "11":
+		case "12":
 			t.lifecycle()
 		case "q", "quit", "exit", "0":
 			return nil
@@ -328,6 +331,7 @@ func (t *tui) messages() {
 			{{"1", "Set the &default message"}, {"2", "Set the default &outage message"}},
 			{{"3", "Set a message for an &agent"}, {"4", "Set a message for a &folder"}},
 			{{"5", "&Reset one message"}, {"6", "Reset a&ll messages"}},
+			{{"7", "Random &phrases instead of \"continue\""}},
 		}
 		t.showMenu(menu...)
 		fmt.Fprintln(t.out, "  (Per-session messages: Sessions, 2 or e in the main menu.)")
@@ -362,6 +366,18 @@ func (t *tui) messages() {
 		case "6":
 			if strings.HasPrefix(strings.ToLower(t.ask("Reset every message to the built-in one? [y/N] ")), "y") {
 				t.report(resetMessage([]string{"--all"}))
+			}
+		case "7":
+			fmt.Fprintln(t.out)
+			t.report(randomMessages(nil))
+			ans := t.ask("\nType on, off, add TEXT, remove TEXT or reset (Enter to go back): ")
+			if f := strings.Fields(ans); len(f) > 0 && ans != "q" {
+				args := []string{f[0]}
+				if len(f) > 1 {
+					args = append(args, strings.Join(f[1:], " ")) // the phrase, as typed
+				}
+				t.report(randomMessages(args))
+				t.pause()
 			}
 		case "", "q":
 			return
@@ -463,6 +479,35 @@ func (t *tui) scope() {
 		}
 		t.pause()
 	}
+}
+
+// agentsNow: which agents are covered, for the menu.
+func agentsNow(p core.Paths) string {
+	cfg, _ := core.LoadConfig(p.Config)
+	r, _ := rules.Cached(p.Rules)
+	if r == nil || len(cfg.Harnesses) == 0 {
+		return "every agent"
+	}
+	return agentsSummary(cfg, r)
+}
+
+func (t *tui) agents() {
+	p := core.GetPaths()
+	cfg, _ := core.LoadConfig(p.Config)
+	r, err := rules.Cached(p.Rules)
+	if err != nil {
+		t.report(err)
+		t.pause()
+		return
+	}
+	fmt.Fprintln(t.out)
+	printAgents(t.out, cfg, r)
+	ans := t.ask("\nType \"only claude\", \"off codex agy\", \"on codex\" or \"all\", or Enter to go back: ")
+	if ans == "" || ans == "q" {
+		return
+	}
+	t.report(cmdAgents(strings.Fields(ans)))
+	t.pause()
 }
 
 func (t *tui) grace() {

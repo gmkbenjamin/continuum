@@ -42,8 +42,9 @@ Sets Continuum up so it works on its own from now on:
   2. Adds hooks to ~/.claude/settings.json, ~/.codex/hooks.json,
      ~/.grok/hooks/continuum.json, ~/.config/muse/settings.json and
      ~/.cursor/hooks.json so Claude Code, Codex, Grok Build, Muse Code and the
-     Cursor CLI report stalls and where they run (only for agents you have).
-     Every other setting is kept, and a timestamped backup is saved first.
+     Cursor CLI report stalls and where they run (only for agents you have,
+     and only for those --agents names). Every other setting is kept, and a
+     timestamped backup is saved first.
   3. Adds a marked block to your shell startup file (~/.zshrc, ~/.bashrc, fish
      conf.d) that runs interactive agents (claude, codex, gemini, opencode, ...)
      under Continuum, so it can type into them in any terminal.
@@ -51,8 +52,9 @@ Sets Continuum up so it works on its own from now on:
      Linux, a scheduled task on Windows).
 
 Running it again updates everything in place. ` + "`continuum uninstall`" + ` reverses it.
-Limits that happened before installing are never resumed.`,
-		Examples: []string{"continuum install --dry-run", "continuum install", "continuum install --no-shell --only claude", "continuum install --yes"},
+Limits that happened before installing are never resumed. Every agent is
+covered unless you pass --agents; ` + "`continuum agents`" + ` changes that any time.`,
+		Examples: []string{"continuum install --dry-run", "continuum install", "continuum install --agents claude", "continuum install --no-shell --only claude", "continuum install --yes"},
 	},
 	{
 		Name: "update", Group: "Set up", Args: "[options]",
@@ -370,6 +372,40 @@ boundary.`,
 		Detail:  "The guide available as a skill with install --with-skill. Tell\nany other agent to run it.",
 	},
 	{
+		Name: "agents", Aliases: []string{"agent"}, Group: "All or chosen sessions", Args: "[only|on|off AGENT...|all]",
+		Summary: "Which coding agents Continuum covers: all, or only the ones you pick",
+		Detail: `Every agent is covered by default. Cover only the agents you name, or turn
+some off:
+
+  continuum agents                     list the agents installed here, and which are covered
+  continuum agents only claude         only Claude Code; agents installed later stay off
+  continuum agents only claude,codex   only these two
+  continuum agents off codex agy       every agent except these
+  continuum agents on codex            cover one again
+  continuum agents all                 every agent (the default)
+
+An agent that is off is left alone: Continuum takes its hooks and its skill
+out of the agent's folder (~/.codex/hooks.json, ~/.gemini/config/hooks.json,
+...), new terminals stop wrapping its command, and the daemon neither watches
+its sessions nor resumes them. Nothing of Continuum's runs it or attaches to
+it: a terminal opened before you turned it off runs it directly, without
+starting Continuum; ` + "`continuum send`" + ` refuses its sessions; and the daemon,
+` + "`status`" + `, ` + "`sessions`" + `, ` + "`doctor`" + ` and ` + "`diagnose`" + ` never run its program, not
+even for --help or its session list. A session started before you turned it
+off keeps its wrapper (its terminal) until it exits, but nothing is typed
+into it. Grok Build and Cursor also run Claude Code's hooks: with Claude Code
+on and them off, that hook starts in their sessions and does nothing.
+Turning an agent on adds its hooks back.
+Resumes already waiting for an agent you turn off are held until you turn it
+on again.
+
+Saved as "harnesses" in ~/.continuum/config.json ({"*": false, "claude": true}
+for Claude Code only) and applies within seconds. ` + "`continuum install --agents claude`" + `
+chooses at install time.`,
+		ArgsHelp: [][2]string{{"AGENT", "an agent's name or command: claude, codex, agy (Antigravity CLI), gemini, cursor-agent, ... (`continuum rules --agents`); several with spaces or commas"}},
+		Examples: []string{"continuum agents", "continuum agents only claude", "continuum agents off codex agy", "continuum agents on codex", "continuum agents all"},
+	},
+	{
 		Name: "scope", Group: "All or chosen sessions", Args: "[all|chosen]",
 		Summary: "Resume every session, or only the ones you choose",
 		Detail: `Without an argument, shows the scope and the chosen and excluded entries.
@@ -472,7 +508,7 @@ to sessions running in wrappers started with this version.`,
 		Examples: []string{"continuum draft", "continuum draft restore", "continuum draft submit"},
 	},
 	{
-		Name: "message", Aliases: []string{"messages", "msg"}, Group: "Tuning", Args: "[show | set | reset | preview] [options] [TEXT]",
+		Name: "message", Aliases: []string{"messages", "msg"}, Group: "Tuning", Args: "[show | set | reset | preview | random] [options] [TEXT]",
 		Summary: "What Continuum types to continue a session",
 		Detail: `Shows or changes the resume message. The most specific one is used:
 
@@ -480,7 +516,9 @@ to sessions running in wrappers started with this version.`,
   2. a message for the folder it runs in (the deepest folder wins)
   3. a message for the agent (claude, codex, ...)
   4. your default message
-  5. the built-in message
+  5. with random phrases on, a phrase picked at random: "carry on", "keep
+     going", "pick up where you left off", ... or ones you add
+  6. the built-in message: "continue"
 
 Each can have a separate message for temporary API errors (--outage).
 {agent} and {folder} are replaced by the agent's name and the session's
@@ -498,8 +536,12 @@ To give a session its own message as you start it:
   continuum message set --folder PATH "TEXT"
   continuum message set --outage ...    the message after a temporary API error
   continuum message reset [--agent A | --session S | --folder F | --all] [--outage]
-  continuum message preview ID|NAME     the exact text a session would get`,
-		Examples: []string{`continuum message set "Limit reset. Re-read the plan, then continue in {folder}."`, `continuum message set --session api-refactor "Finish the migration only."`, `continuum message set --agent codex --outage "Retry the last step."`, "continuum message reset --all"},
+  continuum message preview ID|NAME     the exact text a session would get
+  continuum message random on|off       a phrase picked at random, or "continue"
+  continuum message random add "TEXT"   a phrase of yours to pick from (once
+                                        you add one, only yours are used)
+  continuum message random remove "TEXT"|NUMBER, random reset (built-in phrases)`,
+		Examples: []string{`continuum message set "Limit reset. Re-read the plan, then continue in {folder}."`, `continuum message set --session api-refactor "Finish the migration only."`, `continuum message set --agent codex --outage "Retry the last step."`, "continuum message reset --all", "continuum message random on", `continuum message random add "ok, back to it"`},
 	},
 	{
 		Name: "detect", Group: "Tuning", Args: "[options] [TEXT|-]",
@@ -579,8 +621,22 @@ For a readable record of limits and resumes, use ` + "`continuum history`" + `.`
 	},
 	{
 		Name: "stop", Group: "Background daemon",
-		Summary: "Stop the background daemon",
-		Detail:  "It stays stopped (hooks don't start it again) until `continuum start`, or until\nyour next login if auto-start is on. To keep it from starting at all, use\n`continuum disable`. Your agent sessions keep running, including those it resumed\nin the background. Limits that reset meanwhile are caught up when it runs again.",
+		Summary: "Stop Continuum: the daemon, and typing into any session",
+		Detail: `Stops the background daemon, or ` + "`continuum watch`" + `, and any other daemon still
+running for this Continuum folder (one that lost its lock file when
+~/.continuum was deleted while it ran). Each finishes the resume it is typing
+first, so none is cut off halfway.
+
+Your agent sessions keep running, including those it resumed in the
+background. Sessions in Continuum's wrapper (` + "`continuum run`" + `, which the shell
+hook starts) keep running too: the wrapper is the session's terminal, so it
+ends only when the agent does. Until ` + "`continuum start`" + ` the wrappers type
+nothing into them, and ` + "`continuum send`" + ` refuses.
+
+It stays stopped (hooks don't start it again) until ` + "`continuum start`" + `, or until
+your next login if auto-start is on. To keep it from starting at all, use
+` + "`continuum disable`" + `. Hooks and wrappers still note limits, so those that reset
+meanwhile are caught up when it runs again.`,
 	},
 	{
 		Name: "disable", Group: "Background daemon", Args: "[options]",

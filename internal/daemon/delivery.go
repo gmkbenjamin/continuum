@@ -594,8 +594,8 @@ func (d *Daemon) holdForAgent(j *core.Job, h *rules.Harness, now time.Time) {
 // agentRunning reports whether the agent is open anywhere right now: its CLI
 // in a terminal or its desktop app.
 func (d *Daemon) agentRunning(h *rules.Harness) (what string, running, checked bool) {
-	if h == nil {
-		return "", false, false
+	if h == nil || !d.Config.HarnessEnabled(h.Name) {
+		return "", false, false // turned off: never run its commands to find out
 	}
 	f := d.liveFinder
 	if f == nil {
@@ -727,6 +727,9 @@ func (d *Daemon) findPane(j *core.Job) *core.Location {
 // liveState asks the agent (or the process table) whether the job's session
 // is open right now.
 func (d *Daemon) liveState(j *core.Job) *live.State {
+	if !d.Config.HarnessEnabled(j.Harness) {
+		return nil // turned off: never ask it anything
+	}
 	if DriverFor(j.Harness).ManagesOwnLifecycle(j) {
 		return nil // the API verifies the exact session before delivery
 	}

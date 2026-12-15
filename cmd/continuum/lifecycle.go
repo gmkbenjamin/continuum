@@ -35,7 +35,8 @@ type installOptions struct {
 	NoAutostart               bool // `continuum disable`: background mode, started by hand only
 	NoSkill                   bool // don't give agents the Continuum skill
 	Only                      string
-	Update                    bool // re-applying a previous install
+	Agents                    []string // --agents: cover only these (config "harnesses")
+	Update                    bool     // re-applying a previous install
 }
 
 const withSkillHelp = "Install the optional agent skill. Agents can include its description in their model context."
@@ -47,6 +48,7 @@ func cmdInstall(args []string) error {
 	noCopy := fs.Bool("no-copy", false, "Use this binary where it is instead of copying it to ~/.continuum/bin.")
 	dry := fs.Bool("dry-run", false, "Show what would change, and change nothing.")
 	only := fs.String("only", "", "Comma-separated `AGENTS` to add hooks for, e.g. claude,codex (default: every installed agent that has hooks).")
+	agents := fs.String("agents", "", "Comma-separated `AGENTS` Continuum covers, e.g. claude or claude,codex; it leaves every other agent alone: no hooks, no shell hook, no resumes (default: every agent; `continuum agents` changes it later).")
 	withSkill := fs.Bool("with-skill", false, withSkillHelp)
 	noSkill := fs.Bool("no-skill", false, noSkillHelp)
 	noShell := fs.Bool("no-shell", false, "Do not add the shell hook. Without it, agents in plain terminals (no tmux etc.) can only be resumed if started with `continuum run`.")
@@ -64,6 +66,15 @@ func cmdInstall(args []string) error {
 		return errors.New("choose either --standalone or --background")
 	}
 	o := installOptions{Copy: !*noCopy, Shell: !*noShell, Service: !*noService, Only: *only, Standalone: *standalone, NoSkill: !*withSkill}
+	if strings.TrimSpace(*agents) != "" {
+		r, err := rules.Cached(core.GetPaths().Rules)
+		if err != nil {
+			return err
+		}
+		if o.Agents, err = resolveAgents(r, []string{*agents}); err != nil {
+			return err
+		}
+	}
 	if !*standalone && !*background && !*yes && !*dry && stdinIsTerminal() {
 		s, err := askMode(os.Stdin)
 		if err != nil {
@@ -77,10 +88,15 @@ func cmdInstall(args []string) error {
 	return planAndInstall(o, *dry, *yes, "Continuum will make these changes:", "Install Continuum?")
 }
 
-func installSettings(p core.Paths) (core.Config, *rules.Rules, error) {
+// installSettings loads the settings install works from; --agents applies
+// on top (saved to config.json when install goes ahead).
+func installSettings(p core.Paths, o installOptions) (core.Config, *rules.Rules, error) {
 	cfg, err := core.LoadConfig(p.Config)
 	if err != nil {
 		return cfg, nil, fmt.Errorf("load %s: %w", p.Config, err)
+	}
+	if len(o.Agents) > 0 {
+		cfg.Harnesses = chosenAgents(o.Agents)
 	}
 	r, err := rules.Cached(p.Rules)
 	return cfg, r, err
@@ -89,11 +105,11 @@ func installSettings(p core.Paths) (core.Config, *rules.Rules, error) {
 // planAndInstall shows what install (or update) will do, asks, and does it.
 func planAndInstall(o installOptions, dry, yes bool, title, question string) error {
 	p := core.GetPaths()
-	cfg, r, err := installSettings(p)
+	cfg, r, err := installSettings(p, o)
 	if err != nil {
 		return err
 	}
-	printPlan(os.Stdout, title, installPlanItems(o, p, cfg, r), installFooter)
+	printPlan(os.Stdout, title, installPlanItems(o, p, cfg, r), installFooterFor(cfg, r))
 	if dry {
 		fmt.Println("(dry run: nothing was changed)")
 		return nil
@@ -153,9 +169,15 @@ func doInstall(o installOptions) error {
 	if err := p.Ensure(); err != nil {
 		return err
 	}
-	cfg, r, err := installSettings(p)
+	cfg, r, err := installSettings(p, o)
 	if err != nil {
 		return err
+	}
+	if len(o.Agents) > 0 && !o.Dry {
+		if err := setConfigKey(p, "harnesses", cfg.Harnesses); err != nil {
+			return err
+		}
+		fmt.Println("agents:    Continuum covers " + agentsSummary(cfg, r))
 	}
 	if !o.Dry {
 		cfg, err = pinAgentHomes(p, cfg)
@@ -188,6 +210,21 @@ func doInstall(o installOptions) error {
 	}
 	var hooked []string
 	for _, t := range hooks.Targets(cfg) {
+		if !cfg.HarnessEnabled(t.Harness) {
+			// An agent Continuum doesn't cover: its folder is left alone,
+			// and hooks an earlier install added there are taken out.
+			if st, _ := hooks.Status(t, ""); st != hooks.StateMissing {
+				verb := "hooks removed from"
+				if o.Dry {
+					verb = "would have removed hooks from"
+				} else if _, err := hooks.Uninstall(t, false); err != nil {
+					fmt.Printf("%-10s %v\n", t.Harness+":", err)
+					continue
+				}
+				fmt.Printf("%-10s %s %s (not covered: `continuum agents`)\n", t.Harness+":", verb, tildePath(t.Path))
+			}
+			continue
+		}
 		if len(want) > 0 && !want[t.Harness] {
 			continue
 		}
@@ -224,6 +261,16 @@ func doInstall(o installOptions) error {
 			return err
 		}
 	} else if r != nil {
+		for _, c := range skillCandidates(cfg) {
+			if !cfg.HarnessEnabled(c.harness) && ourSkill(c.dir) {
+				if !o.Dry {
+					_ = os.Remove(skillFile(c.dir))
+					_ = os.Remove(c.dir)
+					_ = os.Remove(filepath.Dir(c.dir))
+				}
+				fmt.Printf("%-10s %s %s (not covered: `continuum agents`)\n", "skill:", map[bool]string{true: "would remove", false: "removed"}[o.Dry], tildePath(c.dir))
+			}
+		}
 		for _, line := range installSkills(cfg, r, bin, o.Dry) {
 			fmt.Println(line)
 		}
@@ -233,6 +280,7 @@ func doInstall(o installOptions) error {
 	// until you start it or log in again. A fresh install starts it.
 	keepStopped := o.Update && stoppedByUser(p) && !daemonRunning(p)
 	if !o.Dry {
+		syncAgentsOff(p)
 		if err := saveInstall(p, &daemon.Install{
 			Bin: bin, Hooks: hooked, At: time.Now(), Version: core.Version,
 			Shell: o.Shell, Service: o.Service, Copy: o.Copy, Only: o.Only, Standalone: o.Standalone, NoAutostart: o.NoAutostart, NoSkill: o.NoSkill,
@@ -403,25 +451,6 @@ func pinAgentHomes(p core.Paths, cfg core.Config) (core.Config, error) {
 	return cfg, nil
 }
 
-// stopDaemon asks a running daemon to stop and waits until it has: false if
-// it is still finishing a resume (see waitDaemonExit).
-func stopDaemon(p core.Paths) bool {
-	data, err := os.ReadFile(p.PID)
-	if err != nil {
-		return !daemonRunning(p)
-	}
-	var pid int
-	fmt.Sscan(strings.TrimSpace(string(data)), &pid)
-	if pr, err := os.FindProcess(pid); err == nil && pid > 0 {
-		if runtime.GOOS == "windows" {
-			_ = pr.Kill()
-		} else {
-			_ = pr.Signal(os.Interrupt)
-		}
-	}
-	return waitDaemonExit(p)
-}
-
 func cmdUninstall(args []string) error {
 	fs := newFlagSet("uninstall")
 	dry := fs.Bool("dry-run", false, "Show what would change, and change nothing.")
@@ -462,7 +491,7 @@ func cmdUninstall(args []string) error {
 	// what is removed next. The daemon goes first, and gracefully: removing
 	// the login item kills a daemon it started a few seconds later, even
 	// halfway through typing a resume.
-	if daemonRunning(p) {
+	if anyDaemon(p) {
 		if !stopDaemon(p) {
 			return errors.New("the daemon hasn't stopped yet: it is finishing a resume. Nothing was removed; run `continuum uninstall` again in a minute")
 		}
@@ -577,6 +606,7 @@ var ownFiles = []string{
 	"daemon.log", "daemon.log.1", "daemon.stderr.log", "daemon.lock", "daemon.pid",
 	"hooks.log", "hooks.log.1", "wrapper.log", "wrapper.log.1", "stopped",
 	"sends", "agent-messages.json", "agent-messages.json.lock",
+	"agents-off", "state.json",
 }
 
 // purgeHome deletes Continuum's files in dir, then dir if it is empty.

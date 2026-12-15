@@ -399,10 +399,17 @@ func (d *Daemon) paneHarness(p mux.Pane) *rules.Harness {
 	names := d.Rules.HarnessNames()
 	pick := func(match func(*rules.Harness) bool) *rules.Harness {
 		for _, name := range names {
-			if DriverFor(name).SkipPaneScan() || name == "generic" || !d.Config.HarnessEnabled(name) {
+			if name == "generic" {
 				continue
 			}
-			if h := d.Rules.Harness(name); match(h) {
+			h := d.Rules.Harness(name)
+			if !match(h) {
+				continue
+			}
+			if !d.Config.HarnessEnabled(name) {
+				return nil // turned off: its pane is left alone, not taken for "generic"
+			}
+			if !DriverFor(name).SkipPaneScan() {
 				return h
 			}
 		}
@@ -411,7 +418,22 @@ func (d *Daemon) paneHarness(p mux.Pane) *rules.Harness {
 		}
 		return nil
 	}
-	if h := pick(func(h *rules.Harness) bool { return h.IsHarnessProcess(p.Command) }); h != nil {
+	if h := pick(func(h *rules.Harness) bool {
+		if h.IsHarnessProcess(p.Command) {
+			return true
+		}
+		// A command the agent installs under another name (Cursor's
+		// `agent`) is "generic" while the agent is on; once it is off, it is
+		// the agent's, and its pane is left alone.
+		if !d.Config.HarnessEnabled(h.Name) {
+			for _, a := range h.CommandAliases {
+				if a.Command == p.Command {
+					return true
+				}
+			}
+		}
+		return false
+	}); h != nil {
 		return h
 	}
 	if !d.Rules.IsInterpreter(p.Command) || p.Location.Kind != "tmux" {

@@ -177,3 +177,64 @@ func TestSetAndExactClearRespectHarness(t *testing.T) {
 		t.Fatalf("expected wildcard clear to remove remaining rule, got %+v", m.Rules)
 	}
 }
+
+// With nothing set, a resume types "continue", after a limit or an API
+// error alike.
+func TestBuiltInIsContinue(t *testing.T) {
+	r, _ := rules.Load("")
+	m := &Messages{Agents: map[string]Pair{}}
+	for _, outage := range []bool{false, true} {
+		if c := m.Resolve(&core.Job{Harness: "codex", Cwd: "/w/api"}, outage, core.Config{}, r); c.Text != "continue" || c.Source != "built-in" {
+			t.Fatalf("outage=%v: %+v", outage, c)
+		}
+	}
+	// Phrases of yours alone don't turn random phrases on.
+	m.RandomPhrases = []string{"onwards"}
+	if c := m.Resolve(&core.Job{Harness: "codex"}, false, core.Config{}, r); c.Text != "continue" {
+		t.Fatalf("random off: %+v", c)
+	}
+}
+
+func TestRandomPhrases(t *testing.T) {
+	r, _ := rules.Load("")
+	j := &core.Job{Harness: "claude", Cwd: "/w/shop/api"}
+	m := &Messages{Agents: map[string]Pair{}, Random: true}
+	defer func(f func(int) int) { randIntN = f }(randIntN)
+	seq := []int{3, 3, 0}
+	randIntN = func(n int) int { v := seq[0] % n; seq = append(seq[1:], seq[0]); return v }
+
+	first := m.Resolve(j, false, core.Config{}, r)
+	if first.Source != "random" || !contains(Phrases, first.Text) {
+		t.Fatalf("built-in pool: %+v", first)
+	}
+	// The same index comes up again: never the same phrase twice in a row.
+	if second := m.Resolve(j, true, core.Config{}, r); second.Text == first.Text || !contains(Phrases, second.Text) {
+		t.Fatalf("repeated %q (outage pick %+v)", first.Text, second)
+	}
+	// Yours, with placeholders, replace the built-in ones.
+	m.RandomPhrases = []string{"back to {folder}", "onwards, {agent}"}
+	seen := map[string]bool{}
+	for i := 0; i < 6; i++ {
+		seen[m.Resolve(j, false, core.Config{}, r).Text] = true
+	}
+	if len(seen) != 2 || !seen["back to api"] || !seen["onwards, Claude Code"] {
+		t.Fatalf("your phrases: %v", seen)
+	}
+	if c := m.Resolve(j, false, core.Config{}, r); c.Source != "random (yours)" {
+		t.Fatalf("source: %+v", c)
+	}
+	// A message of yours still comes first.
+	m.Default = Pair{Text: "keep at it"}
+	if c := m.Resolve(j, false, core.Config{}, r); c.Text != "keep at it" || c.Source != "default" {
+		t.Fatalf("default beats random: %+v", c)
+	}
+}
+
+func contains(list []string, s string) bool {
+	for _, x := range list {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}

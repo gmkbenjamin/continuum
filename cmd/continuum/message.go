@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 
@@ -31,8 +32,122 @@ func cmdMessage(args []string) error {
 		return resetMessage(args)
 	case "preview", "test":
 		return previewMessage(args)
+	case "random", "randomise", "randomize":
+		return randomMessages(args)
 	}
-	return fmt.Errorf("unknown `continuum message %s` (show, set, reset, preview; see `continuum message -h`)", sub)
+	return fmt.Errorf("unknown `continuum message %s` (show, set, reset, preview, random; see `continuum message -h`)", sub)
+}
+
+const randomUsage = `usage: continuum message random [on | off | add "TEXT" | remove "TEXT"|NUMBER | reset]
+
+Where no message of yours applies, type a phrase picked at random instead of
+"continue", so a resume reads like something a person typed.
+  continuum message random                  show the setting and the phrases
+  continuum message random on               pick one at random each time
+  continuum message random off              type "continue" (the default)
+  continuum message random add "TEXT"       add a phrase of yours (and turn it on);
+                                            once you add one, only yours are used
+  continuum message random remove "TEXT"    remove one of yours (or its number)
+  continuum message random reset            forget yours: use the built-in phrases`
+
+// randomMessages shows or changes the random phrases in messages.json.
+func randomMessages(args []string) error {
+	p := core.GetPaths()
+	if len(args) == 0 {
+		m, err := messages.Load(p)
+		if err != nil {
+			return fmt.Errorf("%s is unreadable: %v", tildePath(messages.Path(p)), err)
+		}
+		printRandom(m)
+		return nil
+	}
+	verb, rest := strings.ToLower(args[0]), args[1:]
+	var text string
+	switch verb {
+	case "on", "off", "reset", "default":
+		if len(rest) > 0 {
+			return errors.New(randomUsage)
+		}
+	case "add", "remove", "rm":
+		t, err := messages.Clean(strings.Join(rest, " "))
+		if err != nil {
+			return fmt.Errorf("%v\n\n%s", err, randomUsage)
+		}
+		text = t
+	default:
+		return errors.New(randomUsage)
+	}
+	var note string
+	var after *messages.Messages
+	err := messages.Update(p, func(m *messages.Messages) (bool, error) {
+		switch verb {
+		case "on":
+			m.Random = true
+		case "off":
+			m.Random = false
+		case "reset", "default":
+			m.RandomPhrases = nil
+		case "add":
+			for _, x := range m.RandomPhrases {
+				if x == text {
+					return false, fmt.Errorf("%q is already one of your phrases", text)
+				}
+			}
+			m.RandomPhrases = append(m.RandomPhrases, text)
+			m.Random = true
+		case "remove", "rm":
+			i := -1
+			for k, x := range m.RandomPhrases {
+				if x == text {
+					i = k
+				}
+			}
+			if n, err := strconv.Atoi(text); err == nil && i < 0 && n >= 1 && n <= len(m.RandomPhrases) {
+				i = n - 1
+			}
+			if i < 0 {
+				return false, fmt.Errorf("%q isn't one of your phrases (`continuum message random` lists them)", text)
+			}
+			m.RandomPhrases = append(m.RandomPhrases[:i], m.RandomPhrases[i+1:]...)
+			if len(m.RandomPhrases) == 0 {
+				note = "That was the last of yours: the built-in phrases are used again."
+			}
+		}
+		after = m
+		return true, nil
+	})
+	if err != nil {
+		return err
+	}
+	printRandom(after)
+	if note != "" {
+		fmt.Println(note)
+	}
+	return nil
+}
+
+// printRandom says whether random phrases are on, and lists them.
+func printRandom(m *messages.Messages) {
+	whose := "built-in"
+	if len(m.RandomPhrases) > 0 {
+		whose = "yours"
+	}
+	if m.Random {
+		fmt.Printf("Random phrases: on. Where no message of yours applies, one of these (%s) is typed, picked at random:\n", whose)
+	} else {
+		fmt.Printf("Random phrases: off: \"%s\" is typed where no message of yours applies. With `continuum message random on`, one of these (%s):\n", messages.BuiltIn, whose)
+	}
+	for i, ph := range m.Pool() {
+		if whose == "yours" {
+			fmt.Printf("  %d. %s\n", i+1, ph)
+		} else {
+			fmt.Printf("  • %s\n", ph)
+		}
+	}
+	if m.Random && m.Default.Text != "" {
+		fmt.Printf("Your default message %q still comes first; `continuum message reset` removes it.\n", clip(m.Default.Text, 60))
+	}
+	fmt.Println("Add your own with `continuum message random add \"…\"`; {agent} and {folder} work in them too.")
 }
 
 type msgTarget struct{ agent, session, folder *string }
@@ -153,10 +268,14 @@ func resetMessage(args []string) error {
 	p := core.GetPaths()
 	r, _ := rules.Cached(p.Rules)
 	if *all {
+		before, _ := messages.Load(p)
 		if err := messages.ResetAll(p); err != nil {
 			return err
 		}
 		fmt.Println("All messages reset to the built-in ones.")
+		if before != nil && (before.Random || len(before.RandomPhrases) > 0) {
+			fmt.Println("Random phrases are off, and your phrases removed: \"continue\" is typed.")
+		}
 		return nil
 	}
 	var agentName string
@@ -253,6 +372,10 @@ func previewMessage(args []string) error {
 		}
 	}
 	c := m.Resolve(j, *outage, cfg, r)
+	if strings.HasPrefix(c.Source, "random") {
+		fmt.Printf("%s would get a phrase picked at random each time (from %s), such as:\n\n  %s\n", e.String(), c.Source, c.Text)
+		return nil
+	}
 	fmt.Printf("%s would get (from %s):\n\n  %s\n", e.String(), c.Source, c.Text)
 	return nil
 }
@@ -279,10 +402,19 @@ func showMessages() error {
 		return `"` + clip(s, 72) + `"`
 	}
 	fmt.Println("Resume messages. The most specific one is used:")
-	fmt.Println("session › folder › agent › default › built-in.")
+	fmt.Println("session › folder › agent › default › random › built-in.")
 	fmt.Println()
 	tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
 	fmt.Fprintf(tw, "  built-in\t%s\n", q(r.Defaults.ResumePrompt))
+	random := "off (`continuum message random on` picks a phrase at random instead of the built-in one)"
+	if m.Random {
+		whose := fmt.Sprintf("%d built-in phrases", len(messages.Phrases))
+		if len(m.RandomPhrases) > 0 {
+			whose = plural(len(m.RandomPhrases), "phrase of yours", "phrases of yours")
+		}
+		random = "on: one of " + whose + ", picked at random (`continuum message random`)"
+	}
+	fmt.Fprintf(tw, "  random\t%s\n", random)
 	fmt.Fprintf(tw, "  default\t%s\n", q(m.Default.Text))
 	if m.Default.Outage != "" {
 		fmt.Fprintf(tw, "  default (outage)\t%s\n", q(m.Default.Outage))

@@ -16,7 +16,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"syscall"
 	"text/tabwriter"
 	"time"
 	_ "time/tzdata"
@@ -28,7 +27,6 @@ import (
 	"github.com/continuum-dev/continuum/internal/proc"
 	"github.com/continuum-dev/continuum/internal/resettime"
 	"github.com/continuum-dev/continuum/internal/rules"
-	"github.com/continuum-dev/continuum/internal/service"
 	"github.com/continuum-dev/continuum/internal/store"
 	"github.com/continuum-dev/continuum/internal/wrapper"
 	"golang.org/x/term"
@@ -148,6 +146,8 @@ func main() {
 		code, err = cmdSent(args)
 	case "agent-send", "agent-messages":
 		err = cmdAgentSend(args)
+	case "agents", "agent":
+		err = cmdAgents(args)
 	case "scope":
 		err = cmdScope(args)
 	case "choose":
@@ -220,8 +220,8 @@ func cmdDaemon(args []string) error {
 func warnCapabilities(d *daemon.Daemon) {
 	for _, name := range d.Rules.HarnessNames() {
 		h := d.Rules.Harness(name)
-		if h.Binary == "" || len(h.NativeCommands) == 0 {
-			continue
+		if h.Binary == "" || len(h.NativeCommands) == 0 || !d.Config.HarnessEnabled(name) {
+			continue // nothing to ask an agent that is turned off
 		}
 		bin, err := deliver.Binary(d.Config, h)
 		if err != nil {
@@ -278,69 +278,6 @@ func waitForDaemon(p core.Paths, expectedPID int) error {
 	return fmt.Errorf("daemon did not start; see %s", p.Log)
 }
 
-func cmdStop() error {
-	p := core.GetPaths()
-	if err := p.Ensure(); err == nil {
-		// Keep hooks from starting it again until `continuum start` or the
-		// next login.
-		_ = os.WriteFile(stoppedPath(p), []byte(time.Now().Format(time.RFC3339)+"\n"), 0o600)
-	}
-	data, err := os.ReadFile(p.PID)
-	if err != nil || !daemonRunning(p) {
-		fmt.Println("continuum daemon is not running (it won't be started again until `continuum start`)")
-		return nil
-	}
-	pid, _ := strconv.Atoi(strings.TrimSpace(string(data)))
-	pr, err := os.FindProcess(pid)
-	if err != nil {
-		return err
-	}
-	if runtime.GOOS == "windows" {
-		err = pr.Kill()
-	} else {
-		err = pr.Signal(syscall.SIGTERM)
-	}
-	if err != nil {
-		return err
-	}
-	if !waitDaemonExit(p) {
-		return fmt.Errorf("the daemon (pid %d) hasn't stopped yet: it stops as soon as it has finished what it is doing", pid)
-	}
-	fmt.Println("continuum daemon stopped; `continuum start` starts it again")
-	if service.Installed(p) {
-		fmt.Println("(it also starts again at your next login; `continuum disable` stops that)")
-	}
-	if service.StopsOnlyDaemon(p) {
-		fmt.Println("Your agent sessions keep running, including those it resumed in the background.")
-	}
-	fmt.Println("Limits that reset meanwhile are caught up when it runs again.")
-	return nil
-}
-
-// waitDaemonExit waits for a daemon that was asked to stop to exit. It
-// finishes what it is doing first, so that a resume is never cut off
-// halfway: that takes a moment while it types into a session.
-func waitDaemonExit(p core.Paths) bool {
-	start, told := time.Now(), false
-	for daemonRunning(p) {
-		waited := time.Since(start)
-		if waited >= daemonExitWait {
-			return false
-		}
-		if waited >= 3*time.Second && !told {
-			told = true
-			fmt.Println("Waiting for the daemon to finish what it is doing (it never stops a resume halfway)...")
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	return true
-}
-
-// daemonExitWait covers the longest step a daemon finishes before it stops:
-// one resume can check that the agent is closed (20 s), wait for one of its
-// commands (90 s), then confirm another (10 s).
-var daemonExitWait = 3 * time.Minute
-
 // ---- run ---------------------------------------------------------------------
 
 func cmdRun(args []string) (int, error) {
@@ -359,8 +296,28 @@ func cmdRun(args []string) (int, error) {
 	if *auto && !wantWrap(*harness, argv) {
 		return 127, proc.Exec(argv)
 	}
+	if name, off := harnessOff(*harness, argv); off {
+		// Turned off (`continuum agents`): the agent runs on its own, in
+		// place of this process, never under Continuum.
+		fmt.Fprintf(os.Stderr, "continuum: %s is turned off (`continuum agents on %s`); running it without Continuum\n", name, name)
+		return 127, proc.Exec(argv)
+	}
 	ensureDaemon()
 	return wrapper.Run(wrapper.Options{Harness: *harness, Argv: argv, Stdin: os.Stdin, Stdout: os.Stdout, Choose: *choose, Message: *message})
+}
+
+// harnessOff: the command is an agent turned off with `continuum agents`.
+func harnessOff(harness string, argv []string) (string, bool) {
+	p := core.GetPaths()
+	cfg, _ := core.LoadConfig(p.Config)
+	r, _ := rules.Cached(p.Rules)
+	if r == nil {
+		return "", false
+	}
+	if harness == "" {
+		harness = wrapper.DetectHarness(r, argv)
+	}
+	return harness, !cfg.HarnessEnabled(harness)
 }
 
 // wantWrap decides, for the shell hook, whether an invocation is an
@@ -781,7 +738,14 @@ func cmdStatus(args []string) error {
 		fmt.Printf("  daemon:     %s\n", daemonState)
 		fmt.Printf("  auto-start: %s\n", autostartState(p, cfg))
 	}
+	r, _ := rules.Cached(p.Rules)
+	if r != nil && len(cfg.Harnesses) > 0 {
+		fmt.Printf("  agents:     %s (`continuum agents`)\n", agentsSummary(cfg, r))
+	}
 	for _, t := range hooks.Targets(cfg) {
+		if !cfg.HarnessEnabled(t.Harness) {
+			continue
+		}
 		ok, detail := hooks.Installed(t)
 		state := "installed"
 		if !ok {
@@ -1151,8 +1115,12 @@ func printAgentTable(r *rules.Rules) {
 func coverageSummary(r *rules.Rules) []string {
 	var out []string
 	procs, _ := proc.List()
+	cfg, _ := core.LoadConfig(core.GetPaths().Config)
 	for _, name := range []string{"claude", "codex"} {
 		h := r.Harness(name)
+		if !cfg.HarnessEnabled(name) {
+			continue
+		}
 		if _, err := proc.LookPath(h.Binary); err != nil {
 			continue
 		}
@@ -1183,6 +1151,9 @@ func coverageSummary(r *rules.Rules) []string {
 		out = append(out, strings.Join(others, ", ")+" in any terminal")
 	}
 	out = append(out, "tmux, screen, zellij, herdr, Rex and plain terminals; minimised, unfocused or locked")
+	if len(cfg.Harnesses) > 0 {
+		out = append(out, "agents: "+agentsSummary(cfg, r)+" (`continuum agents`)")
+	}
 	return out
 }
 
