@@ -580,7 +580,7 @@ For a readable record of limits and resumes, use ` + "`continuum history`" + `.`
 	{
 		Name: "stop", Group: "Background daemon",
 		Summary: "Stop the background daemon",
-		Detail:  "It stays stopped (hooks don't start it again) until `continuum start`, or until\nyour next login if auto-start is on. To keep it from starting at all, use\n`continuum disable`.",
+		Detail:  "It stays stopped (hooks don't start it again) until `continuum start`, or until\nyour next login if auto-start is on. To keep it from starting at all, use\n`continuum disable`. Your agent sessions keep running, including those it resumed\nin the background. Limits that reset meanwhile are caught up when it runs again.",
 	},
 	{
 		Name: "disable", Group: "Background daemon", Args: "[options]",

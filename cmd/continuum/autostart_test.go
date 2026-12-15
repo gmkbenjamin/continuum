@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -18,7 +19,10 @@ import (
 
 // fakeService stands in for launchd/systemd and the daemon: tests never
 // touch the real ones.
-type fakeService struct{ loginItem, started, stopped int }
+type fakeService struct {
+	loginItem, started, stopped int
+	onStop                      func()
+}
 
 func stubService(t *testing.T) *fakeService {
 	f := &fakeService{}
@@ -33,7 +37,13 @@ func stubService(t *testing.T) *fakeService {
 	serviceUninstall = func(p core.Paths) error { f.loginItem = 0; return nil }
 	serviceInstalled = func(p core.Paths) bool { return f.loginItem == 1 }
 	startDaemon = func(string) error { f.started++; return nil }
-	stopRunning = func(p core.Paths) { f.stopped++ }
+	stopRunning = func(p core.Paths) bool {
+		f.stopped++
+		if f.onStop != nil {
+			f.onStop()
+		}
+		return true
+	}
 	return f
 }
 
@@ -132,7 +142,9 @@ func TestInteractiveAutostart(t *testing.T) {
 }
 
 // Removing the login item stops the daemon it started (launchd, systemd and
-// Task Scheduler stop their job); --keep-running starts it again.
+// Task Scheduler stop their job), and launchd kills it a few seconds later
+// even halfway through a resume. disable stops it gracefully before the
+// login item goes; --keep-running starts it again.
 func TestDisableKeepRunningSurvivesTheLoginItem(t *testing.T) {
 	sandboxHome(t)
 	f := stubService(t)
@@ -142,14 +154,49 @@ func TestDisableKeepRunningSurvivesTheLoginItem(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	serviceUninstall = func(core.Paths) error { f.loginItem = 0; lock.Close(); return nil }
+	f.onStop = func() { lock.Close() }
+	serviceUninstall = func(core.Paths) error {
+		if daemonRunning(p) {
+			t.Error("the login item was removed while the daemon still ran: it would be killed mid-resume")
+		}
+		f.loginItem = 0
+		return nil
+	}
 	out := capture(t, func() {
 		if err := cmdDisable([]string{"--keep-running"}); err != nil {
 			t.Fatal(err)
 		}
 	})
-	if f.started != 1 || f.stopped != 0 || !strings.Contains(out, "still running") {
+	if f.started != 1 || f.stopped != 1 || !strings.Contains(out, "still running") {
 		t.Fatalf("started=%d stopped=%d\n%s", f.started, f.stopped, out)
+	}
+}
+
+// enable restarts the daemon through the login item: it stops the running
+// one gracefully first, rather than leave launchd to kill it mid-resume.
+func TestEnableStopsTheDaemonBeforeTheLoginItem(t *testing.T) {
+	sandboxHome(t)
+	f := stubService(t)
+	p := writeInstall(t, daemon.Install{Bin: "/x/continuum", Version: core.Version, NoAutostart: true})
+	lock, err := store.Lock(p.Lock) // the running daemon
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.onStop = func() { lock.Close() }
+	serviceInstall = func(bin string, p core.Paths, start bool) (service.Plan, error) {
+		if start && daemonRunning(p) {
+			t.Error("the login item restarted a daemon that was still running: launchd would kill it mid-resume")
+		}
+		f.loginItem = 1
+		return service.Plan{File: "/fake/LaunchAgents/dev.continuum.daemon.plist"}, nil
+	}
+	capture(t, func() {
+		if err := cmdEnable(nil); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if f.stopped != 1 {
+		t.Fatalf("stopped=%d, want the running daemon stopped once", f.stopped)
 	}
 }
 
@@ -316,5 +363,41 @@ func TestUpdateReportsDaemonStillStopping(t *testing.T) {
 	}
 	if f.stopped != 1 || f.started != 0 {
 		t.Fatalf("stopped %d, started %d", f.stopped, f.started)
+	}
+}
+
+// systemd applies the unit's KillMode as the daemon stops: update writes the
+// new login item before it stops the old daemon, so an older unit can't end
+// the sessions that daemon resumed in the background.
+func TestUpdateReplacesTheLoginItemBeforeStopping(t *testing.T) {
+	sandboxHome(t)
+	f := stubService(t)
+	f.loginItem = 1
+	p := writeInstall(t, daemon.Install{Version: "earlier", Service: true, NoSkill: true})
+	lock, err := store.Lock(p.Lock) // the old daemon
+	if err != nil {
+		t.Fatal(err)
+	}
+	var order []string
+	f.onStop = func() { order = append(order, "stop"); lock.Close() }
+	serviceInstall = func(bin string, p core.Paths, start bool) (service.Plan, error) {
+		order = append(order, fmt.Sprintf("login item, start=%v", start))
+		f.loginItem = 1
+		if start { // the login item starts the new daemon
+			os.WriteFile(p.PID, []byte(strconv.Itoa(os.Getpid())), 0o600)
+			if l, err := store.Lock(p.Lock); err == nil {
+				t.Cleanup(func() { l.Close() })
+			}
+		}
+		return service.Plan{File: "/fake/LaunchAgents/dev.continuum.daemon.plist"}, nil
+	}
+	capture(t, func() {
+		if err := cmdUpdate([]string{"--yes"}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	want := []string{"login item, start=false", "stop", "login item, start=true"}
+	if strings.Join(order, " → ") != strings.Join(want, " → ") {
+		t.Fatalf("update did %v, want %v", order, want)
 	}
 }

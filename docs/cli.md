@@ -1215,7 +1215,8 @@ Usage:
 
   It stays stopped (hooks don't start it again) until `continuum start`, or until
   your next login if auto-start is on. To keep it from starting at all, use
-  `continuum disable`.
+  `continuum disable`. Your agent sessions keep running, including those it resumed
+  in the background. Limits that reset meanwhile are caught up when it runs again.
 
 Options:
   -h, --help             Show this help.

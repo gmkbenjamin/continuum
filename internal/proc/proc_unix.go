@@ -23,6 +23,13 @@ func detach(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 }
 
+// OwnSession runs cmd in a session and process group of its own, with no
+// controlling terminal. Use it for an agent's own commands: a signal meant
+// for Continuum's process group (Ctrl+C in `continuum watch`, launchd ending
+// the daemon's job) then reaches neither the command nor the session it
+// leaves running.
+func OwnSession(cmd *exec.Cmd) { detach(cmd) }
+
 // Alive reports whether pid exists.
 func Alive(pid int) bool {
 	if pid <= 0 {

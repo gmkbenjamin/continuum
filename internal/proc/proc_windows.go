@@ -56,6 +56,11 @@ func detach(cmd *exec.Cmd) {
 	setWindowFlags(cmd, createNewProcessGroup|detachedProcess)
 }
 
+// OwnSession keeps a signal meant for Continuum from reaching cmd. A hidden
+// command (CommandContext) already has a console of its own, so Ctrl+C in
+// Continuum's console doesn't reach it: nothing to add.
+func OwnSession(cmd *exec.Cmd) {}
+
 func setWindowFlags(cmd *exec.Cmd, flags uint32) {
 	if cmd.SysProcAttr == nil {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}

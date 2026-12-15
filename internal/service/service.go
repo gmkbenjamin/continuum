@@ -38,6 +38,14 @@ func xmlEsc(s string) string {
 }
 
 // MakePlan builds the service definition for this OS.
+//
+// Stopping the daemon must never end a session. A closed session is resumed
+// with the agent's own command (`codex exec resume`, `claude --bg --resume`,
+// ...), and the agent then works on as a child of the daemon. By default
+// launchd kills what is left in the job's process group when the daemon
+// exits, and systemd everything in the unit's cgroup, even processes in a
+// session of their own. AbandonProcessGroup and KillMode=process limit a stop
+// to the daemon itself.
 func MakePlan(bin string, p core.Paths) (Plan, error) {
 	home, _ := os.UserHomeDir()
 	switch runtime.GOOS {
@@ -53,6 +61,7 @@ func MakePlan(bin string, p core.Paths) (Plan, error) {
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
   <key>ProcessType</key><string>Standard</string>
+  <key>AbandonProcessGroup</key><true/>
   <key>EnvironmentVariables</key>
   <dict>
     <key>PATH</key><string>` + xmlEsc(proc.AugmentedPATH()) + `</string>
@@ -83,6 +92,7 @@ Description=Continuum - keeps AI coding agents working through usage limits
 ExecStart=%s daemon
 Restart=on-failure
 RestartSec=10
+KillMode=process
 Environment=%s
 Environment=%s
 
@@ -189,6 +199,27 @@ func Installed(p core.Paths) bool {
 	}
 	_, err = proc.Run(10*time.Second, "", "schtasks", "/Query", "/TN", taskName)
 	return err == nil
+}
+
+// StopsOnlyDaemon reports whether stopping the daemon leaves the processes
+// it started running (see MakePlan). False for a login item written by a
+// version before 0.23.1, whose stop could end a session resumed in the
+// background; true when there is no login item, or on Windows.
+func StopsOnlyDaemon(p core.Paths) bool {
+	plan, err := MakePlan("continuum", p)
+	if err != nil || plan.File == "" {
+		return true
+	}
+	data, err := os.ReadFile(plan.File)
+	if err != nil || !strings.Contains(string(data), p.Home) {
+		return true // no login item of this Continuum
+	}
+	for _, key := range []string{"<key>AbandonProcessGroup</key><true/>", "\nKillMode=process\n"} {
+		if strings.Contains(plan.Content, key) {
+			return strings.Contains(string(data), key)
+		}
+	}
+	return true
 }
 
 // systemdEnv quotes one Environment= assignment: the whole of it in double

@@ -106,6 +106,8 @@ type Daemon struct {
 	scopeStamp         fileStamp
 	messagesStamp      fileStamp
 	messagesWrappers   []string
+	// stop is Run's stop channel: closed once Continuum is asked to stop.
+	stop <-chan struct{}
 }
 
 type fileStamp struct {
@@ -347,6 +349,7 @@ func (d *Daemon) history(action string, j *core.Job, extra map[string]any) {
 
 // Run loops until stop is closed.
 func (d *Daemon) Run(stop <-chan struct{}) {
+	d.stop = stop
 	d.codexQuotaPoll.read = readCodexQuota
 	d.logf("continuum %s daemon started (home %s)", core.Version, d.Paths.Home)
 	for {
@@ -378,6 +381,18 @@ func (d *Daemon) Run(stop <-chan struct{}) {
 			return
 		case <-time.After(wait):
 		}
+	}
+}
+
+// stopping reports whether Continuum was asked to stop (`continuum stop`,
+// Ctrl+C in `continuum watch`). The pass under way still ends normally: a
+// resume being typed is finished, never cut off halfway.
+func (d *Daemon) stopping() bool {
+	select {
+	case <-d.stop:
+		return true
+	default:
+		return false
 	}
 }
 

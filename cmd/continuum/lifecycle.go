@@ -243,8 +243,15 @@ func doInstall(o installOptions) error {
 		// stop it so the new one takes over (or, in standalone mode, so
 		// nothing runs in the background).
 		if wasRunning = daemonRunning(p); wasRunning {
-			stopRunning(p)
-			if daemonRunning(p) {
+			if o.Service && !o.Standalone && !o.NoAutostart && serviceInstalled(p) {
+				// Replace the login item first: systemd applies the unit's
+				// KillMode as the daemon stops, and an older unit would end
+				// the sessions it resumed in the background.
+				if _, err := serviceInstall(bin, p, false); err != nil {
+					return fmt.Errorf("install login item: %w", err)
+				}
+			}
+			if !stopRunning(p) || daemonRunning(p) {
 				return errors.New("the previous daemon is still running; retry the update after it stops")
 			}
 			if o.Standalone {
@@ -396,11 +403,12 @@ func pinAgentHomes(p core.Paths, cfg core.Config) (core.Config, error) {
 	return cfg, nil
 }
 
-// stopDaemon stops a running daemon quietly.
-func stopDaemon(p core.Paths) {
+// stopDaemon asks a running daemon to stop and waits until it has: false if
+// it is still finishing a resume (see waitDaemonExit).
+func stopDaemon(p core.Paths) bool {
 	data, err := os.ReadFile(p.PID)
 	if err != nil {
-		return
+		return !daemonRunning(p)
 	}
 	var pid int
 	fmt.Sscan(strings.TrimSpace(string(data)), &pid)
@@ -411,9 +419,7 @@ func stopDaemon(p core.Paths) {
 			_ = pr.Signal(os.Interrupt)
 		}
 	}
-	for i := 0; i < 50 && daemonRunning(p); i++ {
-		time.Sleep(100 * time.Millisecond)
-	}
+	return waitDaemonExit(p)
 }
 
 func cmdUninstall(args []string) error {
@@ -453,17 +459,21 @@ func cmdUninstall(args []string) error {
 	say := func(what, msg string) { fmt.Printf("%-10s %s\n", what+":", msg) }
 
 	// 1. Stop the daemon and remove the login item first, so nothing re-adds
-	// what is removed next.
+	// what is removed next. The daemon goes first, and gracefully: removing
+	// the login item kills a daemon it started a few seconds later, even
+	// halfway through typing a resume.
+	if daemonRunning(p) {
+		if !stopDaemon(p) {
+			return errors.New("the daemon hasn't stopped yet: it is finishing a resume. Nothing was removed; run `continuum uninstall` again in a minute")
+		}
+		say("daemon", "stopped")
+	}
 	if service.Installed(p) {
 		if err := service.Uninstall(p); err != nil {
 			say("service", err.Error())
 		} else {
 			say("service", "login item removed")
 		}
-	}
-	if daemonRunning(p) {
-		stopDaemon(p)
-		say("daemon", "stopped")
 	}
 
 	// 2. Agent hooks: every Continuum hook, in every event, any version.

@@ -27,6 +27,11 @@ func (d *Daemon) runDue() bool {
 		if j.State != core.StatePending || j.DueAt.After(now) || !d.resumeEnabled(j.Harness) || d.Jobs[j.Key] != j {
 			continue
 		}
+		if d.stopping() {
+			// Asked to stop: type into no other session. The resumes left
+			// pending run when Continuum starts again.
+			break
+		}
 		d.runJob(j)
 		// Checkpoint each attempt's outcome before moving on to the next job.
 		if d.dirty {
@@ -225,7 +230,7 @@ func (d *Daemon) runJob(j *core.Job) {
 	opts := deliver.Options{
 		Rules: d.Rules, Paths: d.Paths, Config: d.Config, Prompt: prompt,
 		DryRun: d.Config.DryRun, Strategies: strategies, Log: d.debugf, Live: st,
-		AgentRunning: d.AgentRunningFn,
+		AgentRunning: d.AgentRunningFn, OutliveCaller: true,
 	}
 	d.debugf("%s: delivering through %s (location %s)", j.Key, strings.Join(strategies, " → "), j.Location.String())
 	started := j.DeliveringAt

@@ -95,7 +95,8 @@ continuum start             # start again
 continuum disable           # no auto-start at all (`continuum enable` undoes it)
 ```
 
-`update` leaves a daemon you stopped stopped.
+Stopping Continuum never stops your agent sessions, including those it resumed in
+the background. `update` leaves a daemon you stopped stopped.
 
 **Choose sessions.** Every session is covered unless you narrow it:
 

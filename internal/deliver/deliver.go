@@ -66,6 +66,11 @@ type Options struct {
 	// Send: the prompt is a message from `continuum send`. Every route types
 	// it only while the session is idle (ErrBusy otherwise).
 	Send *SendOptions
+	// OutliveCaller: the daemon delivers. The agent's own commands then run
+	// in a session of their own, so that stopping the daemon doesn't reach
+	// them or the session they leave running. Off for `continuum send`, where
+	// Ctrl+C must still cancel the command it waits for.
+	OutliveCaller bool
 }
 
 // ErrStillOpen means the session is open somewhere Continuum cannot type
@@ -761,7 +766,7 @@ func viaNative(o Options, h *rules.Harness, job *core.Job) (Result, error) {
 			}
 			return Result{Via: nc.Name, Detail: fmt.Sprintf("started %s (pid %d), output in %s", filepath.Base(bin), pid, logPath)}, nil
 		}
-		out, err := runIn(dir, env, 90*time.Second, argv)
+		out, err := runIn(dir, env, 90*time.Second, argv, o.OutliveCaller)
 		if nc.QueuedWarning != "" && strings.Contains(out, nc.QueuedWarning) {
 			return Result{}, ErrQueued
 		}

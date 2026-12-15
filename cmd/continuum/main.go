@@ -303,15 +303,43 @@ func cmdStop() error {
 	if err != nil {
 		return err
 	}
-	for i := 0; i < 50 && daemonRunning(p); i++ {
-		time.Sleep(100 * time.Millisecond)
+	if !waitDaemonExit(p) {
+		return fmt.Errorf("the daemon (pid %d) hasn't stopped yet: it stops as soon as it has finished what it is doing", pid)
 	}
 	fmt.Println("continuum daemon stopped; `continuum start` starts it again")
 	if service.Installed(p) {
 		fmt.Println("(it also starts again at your next login; `continuum disable` stops that)")
 	}
+	if service.StopsOnlyDaemon(p) {
+		fmt.Println("Your agent sessions keep running, including those it resumed in the background.")
+	}
+	fmt.Println("Limits that reset meanwhile are caught up when it runs again.")
 	return nil
 }
+
+// waitDaemonExit waits for a daemon that was asked to stop to exit. It
+// finishes what it is doing first, so that a resume is never cut off
+// halfway: that takes a moment while it types into a session.
+func waitDaemonExit(p core.Paths) bool {
+	start, told := time.Now(), false
+	for daemonRunning(p) {
+		waited := time.Since(start)
+		if waited >= daemonExitWait {
+			return false
+		}
+		if waited >= 3*time.Second && !told {
+			told = true
+			fmt.Println("Waiting for the daemon to finish what it is doing (it never stops a resume halfway)...")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return true
+}
+
+// daemonExitWait covers the longest step a daemon finishes before it stops:
+// one resume can check that the agent is closed (20 s), wait for one of its
+// commands (90 s), then confirm another (10 s).
+var daemonExitWait = 3 * time.Minute
 
 // ---- run ---------------------------------------------------------------------
 

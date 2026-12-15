@@ -96,15 +96,36 @@ func runDaemon(o daemonOptions) error {
 		printWatchHeader(p, cfg, level)
 	}
 	warnCapabilities(d)
-	stop := make(chan struct{})
+	stop, done := make(chan struct{}), make(chan struct{})
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 	// Give Ctrl+C back afterwards (the interactive menu runs watch, then
 	// carries on).
 	defer signal.Stop(sig)
+	defer close(done)
 	go func() {
-		if _, ok := <-sig; ok {
+		select {
+		case <-sig:
 			close(stop)
+		case <-done:
+			return
+		}
+		if !o.Watch {
+			return
+		}
+		// A resume under way is finished first, never cut off halfway; an
+		// agent's command may take a while to answer. Say so, and let a
+		// second Ctrl+C quit at once.
+		select {
+		case <-done:
+			return
+		case <-time.After(time.Second):
+			fmt.Println("\nStopping once the current step is done (a resume is never cut off halfway). Ctrl+C again quits now.")
+		}
+		select {
+		case <-done:
+		case <-sig:
+			os.Exit(130)
 		}
 	}()
 	d.Run(stop)
@@ -184,7 +205,9 @@ func cmdWatch(args []string) error {
 	}
 	p := core.GetPaths()
 	if daemonRunning(p) && *takeover {
-		stopDaemon(p)
+		if !stopDaemon(p) {
+			return errors.New("the background daemon hasn't stopped yet: it is finishing a resume. Try again in a minute")
+		}
 		fmt.Println("Stopped the background daemon; watching here instead.")
 		fmt.Println()
 	}

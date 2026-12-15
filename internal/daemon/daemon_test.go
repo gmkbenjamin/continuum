@@ -1003,3 +1003,45 @@ func jsonStr(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)
 }
+
+// `continuum stop` while resumes are due: the daemon finishes the one it is
+// typing and starts no other, so nothing more is typed into a session once
+// it is told to stop. The rest run when it starts again.
+func TestStopStartsNoFurtherResume(t *testing.T) {
+	h := setup(t)
+	h.d.Handle(limitEvent(h, "s1", 30*time.Minute))
+	ev := limitEvent(h, "s2", 30*time.Minute)
+	ev.Location = &core.Location{Kind: "tmux", Target: "%2"}
+	h.d.Handle(ev)
+	stop := make(chan struct{})
+	h.d.stop = stop
+	typeResume := h.d.DeliverFn
+	h.d.DeliverFn = func(o deliver.Options, j *core.Job) (deliver.Result, error) {
+		if !o.OutliveCaller {
+			t.Error("the daemon's deliveries must run agent commands that outlive it")
+		}
+		select {
+		case <-stop:
+		default:
+			close(stop) // the stop arrives while this resume is typed
+		}
+		return typeResume(o, j)
+	}
+	h.advance(32 * time.Minute)
+	if len(h.delivered) != 1 {
+		t.Fatalf("%d resumes typed after the stop was asked for, want only the one under way", len(h.delivered))
+	}
+	left := h.d.Jobs["claude:s2"]
+	if h.delivered[0].SessionID == "s2" {
+		left = h.d.Jobs["claude:s1"]
+	}
+	if left.State != core.StatePending {
+		t.Fatalf("the resume not started is %s, want it kept pending", left.State)
+	}
+	// Started again: the one left is typed.
+	h.d.stop = nil
+	h.advance(time.Second)
+	if len(h.delivered) != 2 || left.State != core.StateDelivered {
+		t.Fatalf("after a restart: delivered=%d, state %s", len(h.delivered), left.State)
+	}
+}

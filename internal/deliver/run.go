@@ -12,12 +12,19 @@ import (
 	"github.com/continuum-dev/continuum/internal/proc"
 )
 
-func runIn(dir string, env []string, timeout time.Duration, argv []string) (string, error) {
+// runIn runs an agent's command and returns its output. own runs it in a
+// session of its own (see Options.OutliveCaller).
+func runIn(dir string, env []string, timeout time.Duration, argv []string, own bool) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd, err := proc.CommandContext(ctx, argv[0], argv[1:]...)
 	if err != nil {
 		return "", err
+	}
+	if own {
+		// The command may leave the session running (`claude --bg`):
+		// stopping the daemon must not end it.
+		proc.OwnSession(cmd)
 	}
 	cmd.Dir = dir
 	cmd.Env = env

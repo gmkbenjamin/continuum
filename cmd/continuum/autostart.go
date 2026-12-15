@@ -55,13 +55,17 @@ func cmdDisable(args []string) error {
 	}
 	fmt.Println("hooks:     no longer start the daemon")
 	// Before the login item goes: removing it also stops a daemon it started
-	// (launchd, systemd and Task Scheduler stop their job).
-	wasRunning, removed := daemonRunning(p), false
+	// (launchd, systemd and Task Scheduler stop their job), and launchd kills
+	// it a few seconds later even halfway through typing a resume. Stop it
+	// gracefully first; --keep-running starts it again on its own.
+	wasRunning, stopped := daemonRunning(p), false
+	if wasRunning {
+		stopped = stopRunning(p)
+	}
 	if serviceInstalled(p) {
 		if err := serviceUninstall(p); err != nil {
 			fmt.Println("login:     couldn't remove the login item:", err)
 		} else {
-			removed = true
 			fmt.Println("login:     login item removed; it won't start at login")
 		}
 	}
@@ -73,9 +77,8 @@ func cmdDisable(args []string) error {
 	}
 	switch {
 	case wasRunning && *keep:
-		// A daemon the login item started stops with it: start it again,
-		// on its own this time.
-		for i := 0; removed && i < 20 && daemonRunning(p); i++ {
+		// Started again, on its own this time.
+		for i := 0; i < 20 && daemonRunning(p); i++ {
 			time.Sleep(100 * time.Millisecond)
 		}
 		if !daemonRunning(p) {
@@ -85,9 +88,8 @@ func cmdDisable(args []string) error {
 			}
 		}
 		fmt.Println("daemon:    still running (until `continuum stop` or you log out)")
-	case daemonRunning(p):
-		stopRunning(p)
-		fmt.Println("daemon:    stopped")
+	case wasRunning && !stopped:
+		fmt.Println("daemon:    finishing a resume; it stops when that is done")
 	case wasRunning:
 		fmt.Println("daemon:    stopped")
 	}
@@ -123,6 +125,12 @@ func cmdEnable(args []string) error {
 	bin := rec.Bin
 	if bin == "" {
 		bin = self()
+	}
+	// Adding the login item restarts the daemon through it, and launchd
+	// kills the old one a few seconds later, even halfway through typing a
+	// resume: stop it gracefully first.
+	if daemonRunning(p) {
+		stopRunning(p)
 	}
 	if plan, err := serviceInstall(bin, p, true); err != nil {
 		fmt.Println("login:     couldn't add the login item:", err)

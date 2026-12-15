@@ -73,6 +73,9 @@ func cmdDoctor() int {
 		}
 		if service.Installed(p) {
 			ok("starts at login")
+			if !service.StopsOnlyDaemon(p) {
+				warn("the login item is from an older version: `continuum update` replaces it")
+			}
 		} else {
 			warn("does not start at login: `continuum install`")
 		}
