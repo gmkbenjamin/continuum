@@ -28,6 +28,7 @@
 | `poll_seconds` | `5` | How often the daemon checks. |
 | `binaries` | from `PATH` | Agent executables: `{"claude": "/opt/claude"}`. |
 | `claude_home`, `codex_home`, `grok_home`, `muse_home` | `~/.claude`, `~/.codex`, `~/.grok`, `~/.config/muse` | Where the agents keep their files. `install` sets these from `$CLAUDE_CONFIG_DIR`, `$CODEX_HOME`, `$GROK_HOME` and `$XDG_CONFIG_HOME` when your shell sets them, since the daemon started at login doesn't see those variables. |
+| `antigravity_home`, `antigravity_data_dir` | `~/.gemini/config`, `~/.gemini/antigravity-cli` | Where Antigravity keeps its hooks and skills, and where the Antigravity CLI keeps its transcripts. `install` sets the second from `$ANTIGRAVITY_APP_DATA_DIR` when your shell sets it. |
 | `reset_hints_command` | none | A command printing `{"claude": "<RFC3339>"}`, used when a message gives no reset time. |
 | `autostart_daemon` | `true` | Start the daemon from hooks and `run` if it isn't running. `false` in standalone mode and after `continuum disable`; `continuum enable` turns it back on. |
 | `log_level` | `info` | `debug` also logs why: every event, check and delivery route in `daemon.log`, what each wrapper saw and based a resume on in `wrapper.log`, and one line per hook call in `hooks.log`. `continuum debug on` and `off` set it; the running daemon, open sessions and hooks follow within seconds. Also: `error`, `warn`. `CONTINUUM_DEBUG=1` turns on debug for one run. |

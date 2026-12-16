@@ -11,10 +11,10 @@ The details behind the [README](../README.md): how stalls are found, what is che
   Claude transcripts  ~/.claude/projects    │   one job per stalled      2. multiplexer pane
   Codex rollouts      ~/.codex/sessions     ├─▶ session: scope, reset ─▶    tmux · screen · zellij · herdr
   Codex hooks (SessionStart, Stop)          │   time, "is it open?",        Rex · WezTerm · kitty
-  Grok Build hooks, active_sessions.json    │
+  Grok Build hooks, active_sessions.json    │                            3. terminal app (Ghostty)
   Muse Code hooks, muse sessions --json     │
   Cursor CLI hooks                          │
-  wrapper (screen of any wrapped agent)     │   activity check, retries  3. agent commands, same session:
+  wrapper (screen of any wrapped agent)     │   activity check, retries  4. agent commands, same session:
   tmux pane scan (any agent)                ┘                               open background session → claude attach
                                                                             closed session → claude --bg --resume <id>
                                                                                              codex queue --thread <id> --resume
@@ -270,7 +270,7 @@ continuum grace claude default   # back to 5 minutes
 
 Apart from this wait, Continuum acts `delay_after_reset_seconds` (default 60) after the
 reset. That margin allows for rounded reset times and clock differences. A resume
-that's too early hits the limit again and is retried after 15 minutes.
+that's too early hits the limit again and is retried after 30 minutes.
 
 ## Locked screen, sleep and power
 
@@ -325,6 +325,7 @@ Continuum installs under your user account without admin rights.
 | Grok Build hooks | `~/.grok/hooks/continuum.json`, a file of Continuum's own: `SessionStart`, `UserPromptSubmit`, `StopFailure`, `Stop`, `SessionEnd` | Grok Build reports stalls, where each session runs, and its process. The prompt-submit hook shows no status line. Grok runs hooks in folders you have trusted. |
 | Muse Code hooks | `~/.config/muse/settings.json`: `SessionStart`, `UserPromptSubmit`, `StopFailure`, `Stop`, `SessionEnd` | Muse Code reports stalls, its sessions and its process. The prompt-submit hook shows no status line. |
 | Cursor CLI hooks | `~/.cursor/hooks.json`: `sessionStart`, `beforeSubmitPrompt`, `afterAgentResponse`, `stop`, `sessionEnd` | The Cursor CLI reports its sessions, when each turn starts, and its replies. |
+| Antigravity CLI hooks | `~/.gemini/config/hooks.json`, under `"continuum"`: `SessionStart`, `PreInvocation`, `Stop` | Antigravity CLI reports when a session starts, runs or hits a limit, and where it runs. |
 | Agent skill | `~/.claude/skills/continuum`, `~/.codex/skills/continuum`, `~/.gemini/config/skills/continuum` (for the agents you have) | Lets agents check and control Continuum for their own session (see [below](#agents-controlling-continuum)). Opt in with `install --with-skill`. |
 | Shell hook | A marked block in `~/.zshrc`, `~/.bashrc` or fish's `conf.d/continuum.fish` | Runs interactive `claude`, `codex` and other installed agents under the wrapper, so Continuum can type into them. |
 | Login item (background mode only) | macOS: `~/Library/LaunchAgents/dev.continuum.daemon.plist`. Linux: `~/.config/systemd/user/continuum.service`. Windows: scheduled task "Continuum". | Starts the background daemon when you log in. |
@@ -348,7 +349,7 @@ hooks only queue events for it. In background mode:
   - checks the hooks are intact, and whether an agent was updated, every 10 minutes.
 
   It types or runs anything only when a resume is due.
-- **Hooks**, run by Claude Code, Codex, Grok Build, Muse Code and the Cursor CLI on session events. Each takes a few
+- **Hooks**, run by Claude Code, Codex, Grok Build, Muse Code, the Cursor CLI and Antigravity CLI on session events. Each takes a few
   milliseconds, drops a small event file in `~/.continuum/spool/`, and starts the
   daemon if it isn't running.
 - **The wrapper**, around each agent started from your shell: two small processes,
