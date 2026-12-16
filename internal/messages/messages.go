@@ -5,10 +5,11 @@
 //     CONTINUUM_MESSAGE / `continuum run --message`)
 //  2. a message for the folder the session runs in (the deepest folder wins)
 //  3. a message for the agent (claude, codex, ...)
-//  4. your default message
-//  5. with `continuum message random on`, a phrase picked at random (from
+//  4. the agent's prompt in config.json's resume_prompts (older settings)
+//  5. your default message
+//  6. with `continuum message random on`, a phrase picked at random (from
 //     the ones you added, else the built-in ones)
-//  6. the built-in message: "continue"
+//  7. the built-in message: "continue"
 //
 // Each level can have a separate message for API outages (temporary errors),
 // used instead of the usage-limit one when the stall was an outage.

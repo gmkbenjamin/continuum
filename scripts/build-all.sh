@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Builds Continuum for macOS (arm64, amd64), Linux (amd64, arm64), and Windows
-# (amd64, arm64), writes dist/SHA256SUMS, and links ./continuum to the host binary.
+# (amd64, arm64) into $TMPDIR/project-builds/continuum/dist (./dist without
+# TMPDIR, or $DIST_DIR) and writes SHA256SUMS there. In ./dist it links
+# ./continuum to the host binary.
 #
 # Usage:
 #   scripts/build-all.sh [--test] [--skip-vet] [--version X.Y.Z]
@@ -12,7 +14,14 @@ cd "$ROOT"
 RUN_TEST=false
 RUN_VET=true
 VERSION=""
-DIST_DIR="${DIST_DIR:-dist}"
+# Under $TMPDIR, outside the checkout; without TMPDIR, ./dist (not a shared /tmp).
+if [[ -z "${DIST_DIR:-}" ]]; then
+  if [[ -n "${TMPDIR:-}" ]]; then
+    DIST_DIR="${TMPDIR%/}/project-builds/continuum/dist"
+  else
+    DIST_DIR=dist
+  fi
+fi
 
 while [[ $# -gt 0 ]]; do
   case "$1" in

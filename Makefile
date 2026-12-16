@@ -6,7 +6,10 @@ PLATFORMS := darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 windows/amd64 win
 
 HOST := $(shell go env GOOS)-$(shell go env GOARCH)
 HOST_EXT := $(shell go env GOEXE)
-DIST_DIR ?= dist
+# Binaries go under $TMPDIR, outside the checkout (it may sit in a synced
+# folder). Without TMPDIR they go in ./dist, never a shared /tmp another user
+# could write to. DIST_DIR=dist builds into ./dist.
+DIST_DIR ?= $(if $(strip $(TMPDIR)),$(patsubst %/,%,$(strip $(TMPDIR)))/project-builds/continuum/dist,dist)
 
 # Builds $(DIST_DIR)/continuum-<os>-<arch> for this computer (and links ./continuum when DIST_DIR=dist).
 build:

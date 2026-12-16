@@ -66,7 +66,10 @@ On Linux, use your binary name and skip `xattr`. On Windows, run
 `continuum-windows-amd64.exe install` from the download folder in Command Prompt,
 or use the arm64 executable.
 
-To build from source with Go 1.26 or later, run `make build`. [Get Go](https://go.dev/dl/)
+To build from source with Go 1.26 or later, run `make build`. It prints the
+binary's path: `$TMPDIR/project-builds/continuum/dist`, or `dist/` (linked as
+`./continuum`) when `TMPDIR` is unset or you pass `DIST_DIR=dist`.
+[Get Go](https://go.dev/dl/)
 
 `install` lists everything it will change and asks first. Choose **background**
 (recommended: starts at login) or **standalone** (works only while `continuum watch` is
@@ -256,4 +259,5 @@ install gets back its exact original bytes.
 [Agents](docs/agents.md) · [Commands](docs/cli.md) · [Changelog](CHANGELOG.md)
 
 Run `make test` for unit tests and `make integration` for the Unix terminal suite.
-`scripts/build-all.sh` builds all six binaries and writes checksums.
+`scripts/build-all.sh` builds all six binaries and writes checksums, in the same
+folder as `make build`.

@@ -40,11 +40,12 @@ Sets Continuum up so it works on its own from now on:
   1. Copies this binary to ~/.continuum/bin/continuum (and links it into
      ~/.local/bin when that folder is on your PATH).
   2. Adds hooks to ~/.claude/settings.json, ~/.codex/hooks.json,
-     ~/.grok/hooks/continuum.json, ~/.config/muse/settings.json and
-     ~/.cursor/hooks.json so Claude Code, Codex, Grok Build, Muse Code and the
-     Cursor CLI report stalls and where they run (only for agents you have,
-     and only for those --agents names). Every other setting is kept, and a
-     timestamped backup is saved first.
+     ~/.grok/hooks/continuum.json, ~/.config/muse/settings.json,
+     ~/.cursor/hooks.json and ~/.gemini/config/hooks.json so Claude Code,
+     Codex, Grok Build, Muse Code, the Cursor CLI and Antigravity CLI report
+     stalls and where they run (only for agents you have, and only for those
+     --agents names). Every other setting is kept, and a timestamped backup
+     is saved first.
   3. Adds a marked block to your shell startup file (~/.zshrc, ~/.bashrc, fish
      conf.d) that runs interactive agents (claude, codex, gemini, opencode, ...)
      under Continuum, so it can type into them in any terminal.
@@ -64,7 +65,9 @@ item, which agents), using the binary you run it from. Like install, it first
 lists everything it will change and asks you to confirm (--yes to skip). Use it after building
 or downloading a new version:
 
-  git pull && make build && ./continuum update
+  git pull && bin=$(make -s build) && "$bin" update
+
+(` + "`make build`" + ` prints the path of the binary it built.)
 
 It copies the new binary into place, rewrites Continuum's hooks in the
 agents' settings files in the current format (removing any an older version
@@ -75,7 +78,7 @@ are kept.
 The daemon also keeps the hooks current by itself: if an agent update
 removes them, or they point at an old location, it rewrites them and tells
 you.`,
-		Examples: []string{"./continuum update --dry-run", "./continuum update", "./continuum update --yes"},
+		Examples: []string{"continuum update --dry-run", "continuum update --yes", "./continuum-darwin-arm64 update", `bin=$(make -s build) && "$bin" update`},
 	},
 	{
 		Name: "uninstall", Group: "Set up", Args: "[options]",
@@ -219,7 +222,8 @@ session is closed or unconfirmed. States:
   not_chosen   outside the scope (choose it to resume it)
   needs_user   automatic retries stopped. See the result for the reason.
                Cancel the ID to clear it, or check the session yourself.
-  failed       gave up after max_attempts
+  failed       gave up: max_attempts tries failed, or the session closed and
+               Continuum has no way to continue it
   cancelled    you cancelled it`,
 		Examples: []string{"continuum list", "continuum list --all --json"},
 	},
@@ -515,10 +519,12 @@ to sessions running in wrappers started with this version.`,
   1. a message for that session
   2. a message for the folder it runs in (the deepest folder wins)
   3. a message for the agent (claude, codex, ...)
-  4. your default message
-  5. with random phrases on, a phrase picked at random: "carry on", "keep
+  4. the agent's prompt in resume_prompts in ~/.continuum/config.json (the
+     older way to set one)
+  5. your default message
+  6. with random phrases on, a phrase picked at random: "carry on", "keep
      going", "pick up where you left off", ... or ones you add
-  6. the built-in message: "continue"
+  7. the built-in message: "continue"
 
 Each can have a separate message for temporary API errors (--outage).
 {agent} and {folder} are replaced by the agent's name and the session's
