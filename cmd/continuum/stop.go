@@ -51,6 +51,9 @@ func cmdStop() error {
 		fmt.Println("their wrappers type nothing into them until `continuum start`. A wrapper is its session's")
 		fmt.Println("terminal: it ends when the agent does, never before.")
 	}
+	if !standaloneInstall(p) {
+		fmt.Println("Until `continuum start`, agents you start run on their own, without Continuum's wrapper.")
+	}
 	if n > 0 {
 		if service.StopsOnlyDaemon(p) {
 			fmt.Println("Your agent sessions keep running, including those it resumed in the background.")

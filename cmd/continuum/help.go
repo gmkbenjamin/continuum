@@ -97,6 +97,8 @@ install picks up where you left off. With --purge it is deleted too, along
 with the backups Continuum saved of your settings files.
 
 Agent sessions running under Continuum at the time keep working normally.
+A terminal opened before keeps the shell hook until it closes, but runs its
+agents on their own, not under Continuum; install again to undo that.
 And if Continuum is ever deleted without uninstalling, its hooks stay
 harmless: they do nothing, silently, until removed.`,
 		Examples: []string{"continuum uninstall --dry-run", "continuum uninstall", "continuum uninstall --purge", "continuum uninstall --purge --yes"},
@@ -637,7 +639,11 @@ Your agent sessions keep running, including those it resumed in the
 background. Sessions in Continuum's wrapper (` + "`continuum run`" + `, which the shell
 hook starts) keep running too: the wrapper is the session's terminal, so it
 ends only when the agent does. Until ` + "`continuum start`" + ` the wrappers type
-nothing into them, and ` + "`continuum send`" + ` refuses.
+nothing into them, and ` + "`continuum send`" + ` refuses. An agent started meanwhile,
+also in a terminal opened before the stop, runs on its own, not under a
+wrapper: in a plain terminal (no tmux, Rex, ...) Continuum can't type into it
+once it runs again. Installed --standalone, where stopping is how a watch is
+ended, the shell hook keeps wrapping agents.
 
 It stays stopped (hooks don't start it again) until ` + "`continuum start`" + `, or until
 your next login if auto-start is on. To keep it from starting at all, use

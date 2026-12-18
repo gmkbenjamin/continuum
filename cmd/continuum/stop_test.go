@@ -182,3 +182,86 @@ func TestSendRefusedWhileStopped(t *testing.T) {
 		t.Fatalf("code %d, err %v", code, err)
 	}
 }
+
+// A terminal opened before `continuum stop` or `continuum uninstall` still
+// has the shell hook loaded: its agents then run directly, not under a
+// wrapper that would sit idle beside them until they exit.
+func TestShellHookRunsAgentsDirectlyOnceStoppedOrUninstalled(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("install would query the real Task Scheduler")
+	}
+	sandboxHome(t)
+	p := core.GetPaths()
+	if err := p.Ensure(); err != nil {
+		t.Fatal(err)
+	}
+	wraps := func() bool { return shellHookWraps("claude", []string{"claude"}) }
+	stop := func() { os.WriteFile(p.Stopped(), []byte(time.Now().Format(time.RFC3339)+"\n"), 0o600) }
+	uninstall := func(args ...string) string {
+		var err error
+		out := capture(t, func() { err = cmdUninstall(args) })
+		if err != nil {
+			t.Fatalf("uninstall %v: %v\n%s", args, err, out)
+		}
+		return out
+	}
+	install := func() {
+		// Copy false: the binary stays outside the folder, as with --no-copy.
+		capture(t, func() {
+			if err := doInstall(installOptions{Standalone: true, NoSkill: true}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	if !wraps() {
+		t.Fatal("running: the shell hook should wrap claude")
+	}
+	stop()
+	if wraps() {
+		t.Fatal("stopped: the shell hook still wraps claude")
+	}
+	os.Remove(p.Stopped())
+
+	// Uninstalled by an older version: nothing left to remove, but the note
+	// is still left, and said. A dry run leaves nothing.
+	uninstall("--dry-run")
+	if exists(p.Uninstalled()) {
+		t.Fatal("uninstall --dry-run left the note")
+	}
+	if out := uninstall("--yes"); !exists(p.Uninstalled()) || !strings.Contains(out, "on their own") {
+		t.Fatalf("uninstall left no note for terminals opened before, or didn't say so:\n%s", out)
+	}
+	if wraps() {
+		t.Fatal("uninstalled: the shell hook still wraps claude")
+	}
+
+	// Installing takes the note away. Standalone, stopping is how a watch
+	// ends, so the shell hook keeps wrapping.
+	install()
+	if exists(p.Uninstalled()) || !wraps() {
+		t.Fatal("installed again: the shell hook should wrap claude")
+	}
+	stop()
+	if !wraps() {
+		t.Fatal("standalone and stopped: the shell hook should still wrap claude")
+	}
+	os.Remove(p.Stopped())
+
+	// A real uninstall leaves the note.
+	uninstall("--yes")
+	if !exists(p.Uninstalled()) || wraps() {
+		t.Fatal("after uninstall the shell hook still wraps claude")
+	}
+
+	// --purge keeps only the note while the binary those terminals call
+	// lives on outside the folder, and still reports a clean removal.
+	install()
+	out := uninstall("--yes", "--purge")
+	entries, _ := os.ReadDir(p.Home)
+	if len(entries) != 1 || !exists(p.Uninstalled()) || wraps() {
+		t.Fatalf("purge with the binary outside the folder: %d entries left, wraps=%v\n%s", len(entries), wraps(), out)
+	}
+	if !strings.Contains(out, "completely removed") {
+		t.Fatalf("purge didn't report a clean removal:\n%s", out)
+	}
+}

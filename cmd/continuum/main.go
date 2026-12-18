@@ -329,7 +329,27 @@ func wantWrap(harness string, argv []string) bool {
 	if !stdinIsTerminal() || !term.IsTerminal(int(os.Stdout.Fd())) {
 		return false
 	}
+	return shellHookWraps(harness, argv)
+}
+
+// standaloneInstall: installed with --standalone, where Continuum runs only
+// while `continuum watch` is open. There `continuum stop` is how a watch in
+// another terminal is ended, so being stopped is its usual state, and the
+// next watch still resumes the sessions it finds in wrappers.
+func standaloneInstall(p core.Paths) bool {
+	rec, ok := daemon.LoadInstall(p)
+	return ok && rec.Standalone
+}
+
+// shellHookWraps: wantWrap past the terminal checks, so tests can reach it.
+func shellHookWraps(harness string, argv []string) bool {
 	p := core.GetPaths()
+	// Stopped or uninstalled: a terminal opened before still has the shell
+	// hook loaded. The agent runs on its own, not under a wrapper that would
+	// only sit idle until it exits.
+	if exists(p.Uninstalled()) || (stoppedByUser(p) && !standaloneInstall(p)) {
+		return false
+	}
 	cfg, _ := core.LoadConfig(p.Config)
 	if !cfg.IsEnabled() {
 		return false

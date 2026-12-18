@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-var Version = "0.24.0"
+var Version = "0.24.1"
 
 // Location says where an agent is running so input can be delivered to it
 // without focusing any window.
@@ -279,6 +279,11 @@ func (p Paths) Stopped() string { return filepath.Join(p.Home, "stopped") }
 // `continuum agents`, for the shell hook: a terminal opened before the agent
 // was turned off then runs it directly, without starting Continuum.
 func (p Paths) AgentsOff() string { return filepath.Join(p.Home, "agents-off") }
+
+// Uninstalled is a note `continuum uninstall` leaves (and `continuum
+// install` removes), for terminals opened before it: their shell hook is
+// still loaded, and `continuum run --auto` then runs the agent directly.
+func (p Paths) Uninstalled() string { return filepath.Join(p.Home, "uninstalled") }
 
 // StoppedSince reports whether Continuum was stopped with `continuum stop`,
 // and when.

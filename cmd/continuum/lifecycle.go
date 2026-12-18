@@ -184,6 +184,7 @@ func doInstall(o installOptions) error {
 		if err != nil {
 			return err
 		}
+		_ = os.Remove(p.Uninstalled())
 	}
 	bin := self()
 	if o.Copy {
@@ -471,7 +472,18 @@ func cmdUninstall(args []string) error {
 	}
 	if changes == 0 {
 		fmt.Println("Continuum isn't installed here: there is nothing to remove.")
+		// Uninstalled by an older version: terminals opened before may
+		// still run agents under the shell hook.
+		if !*dry && markUninstalled(p) {
+			fmt.Println("Terminals opened while it was installed now run agents on their own, not under")
+			fmt.Printf("Continuum (noted in %s; `continuum install` undoes it).\n", tildePath(p.Uninstalled()))
+		}
 		return nil
+	}
+	// The binary terminals opened before call, read before the record goes.
+	var hookBin string
+	if rec, ok := daemon.LoadInstall(p); ok {
+		hookBin = rec.Bin
 	}
 	printPlan(os.Stdout, "Continuum will make these changes:", items, []string{"Agent sessions running right now keep working normally; they just won't be resumed after a limit any more."})
 	if *dry {
@@ -536,6 +548,7 @@ func cmdUninstall(args []string) error {
 		say("link", "removed "+tildePath(link))
 	}
 	os.Remove(daemon.InstallPath(p))
+	markUninstalled(p)
 
 	// 5. --purge: backups and Continuum's own folder.
 	if *purge {
@@ -566,6 +579,14 @@ func cmdUninstall(args []string) error {
 
 	// 6. Check nothing is left behind.
 	left := leftovers(p, cfg, *purge)
+	// A binary outside the folder (install --no-copy) outlives the purge,
+	// and terminals opened before still call it: they need the note. Kept
+	// after the check, which would create the daemon's lock file in it.
+	if *purge && hookBin != "" && exists(hookBin) && !pathInside(hookBin, p.Home) {
+		if os.MkdirAll(p.Home, 0o700) == nil && markUninstalled(p) {
+			say("data", "kept only "+tildePath(p.Uninstalled())+": terminals opened before still call "+tildePath(hookBin)+", and it has them run agents on their own")
+		}
+	}
 	fmt.Println()
 	if len(left) == 0 {
 		if *purge {
@@ -595,6 +616,20 @@ func safeToPurge(dir string) error {
 	return nil
 }
 
+// markUninstalled leaves the note that terminals opened before uninstall
+// read: their shell hook is loaded until they close, and with the note it
+// runs their agents directly instead of under `continuum run`. Only into a
+// Continuum folder that exists; install removes it. False if not written.
+func markUninstalled(p core.Paths) bool {
+	return os.WriteFile(p.Uninstalled(), []byte(time.Now().Format(time.RFC3339)+"\n"), 0o600) == nil
+}
+
+// pathInside: path is dir or somewhere under it.
+func pathInside(path, dir string) bool {
+	rel, err := filepath.Rel(filepath.Clean(dir), filepath.Clean(path))
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
 // ownFiles are the files and folders Continuum keeps in its folder. Purge
 // deletes only these, then the folder itself if nothing else is left in it,
 // so a CONTINUUM_HOME pointed at a folder with other things in it keeps them.
@@ -606,7 +641,7 @@ var ownFiles = []string{
 	"daemon.log", "daemon.log.1", "daemon.stderr.log", "daemon.lock", "daemon.pid",
 	"hooks.log", "hooks.log.1", "wrapper.log", "wrapper.log.1", "stopped",
 	"sends", "agent-messages.json", "agent-messages.json.lock",
-	"agents-off", "state.json",
+	"agents-off", "state.json", "uninstalled",
 }
 
 // purgeHome deletes Continuum's files in dir, then dir if it is empty.
